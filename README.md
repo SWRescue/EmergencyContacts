@@ -9,6 +9,7 @@ Webanwendung, mit der Teilnehmende eines Events bzw. Vereinsmitglieder bei der A
 - **Vollständigkeitsübersicht**: Das Team sieht pro Person nur, ob ein Notfallkontakt erfasst ist, über welche Wege (Telefon/E-Mail) dieser erreichbar ist und ob medizinische Angaben gemacht wurden (angegeben / keine relevanten / nicht ausgefüllt) – nicht die Inhalte.
 - **Notfallzugriff**: Einzelperson oder Notfallliste aller Teilnehmenden, mit Pflicht-Begründung und Bestätigung. Jeder Zugriff wird protokolliert (für Team und Teilnehmende sichtbar) und an die von der Person angegebene Benachrichtigungsadresse gemeldet.
 - **Aufbewahrung**: Nach Ablauf der Zugriffsfrist erlischt der Team-Zugriff; anonyme Anmeldungen (inkl. Protokolleinträge) werden gelöscht. Anmeldungen mit Konto bleiben im Konto. Die Bereinigung läuft stündlich bei Aufrufen und kann zusätzlich per `php cli/cleanup.php` geplant werden.
+- **Passwort vergessen**: Auf der Anmeldeseite fordern Benutzer einen einmaligen Link per E-Mail an (60 Minuten gültig, höchstens 3 pro Stunde, gespeichert nur als Hash). Die Antwort verrät nicht, ob ein Konto existiert. Nach dem Ändern werden alle Sitzungen abgemeldet, und die Person erhält eine Bestätigung.
 - **Sicherheit**: Personendaten AES-256-GCM-verschlüsselt in der DB, Passwörter mit `password_hash`, CSRF-Schutz, restriktive CSP, `data/` und `app/` über `web.config`/`.htaccess` gesperrt.
 
 ## Für den Verein personalisieren

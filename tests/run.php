@@ -214,6 +214,55 @@ check('PDF: automatischer Seitenumbruch', preg_match('/\/Count (\d+)/', $bigPdf,
 check('Dateiname ohne Sonderzeichen', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf') === 'datenauskunft-' . trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(@iconv('UTF-8', 'ASCII//TRANSLIT', 'Zoë Müller-Ägerter'))), '-') . '-' . date('Y-m-d') . '.pdf'
     && preg_match('/^datenauskunft-[a-z0-9-]+-\d{4}-\d{2}-\d{2}\.pdf$/', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf')));
 
+echo "Passwort vergessen\n";
+$resetMails = function () use ($tmp): array {
+    $all = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+    return array_values(array_filter($all, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'Réinitialiser')));
+};
+$tokenFrom = fn(array $mail): string => preg_match('/[?&]t=([A-Za-z0-9_-]+)/', $mail['body'], $mm) ? $mm[1] : '';
+// Mails derselben Sekunde haben keine feste Reihenfolge: den aktuell gültigen Link suchen
+$validToken = function () use ($resetMails, $tokenFrom): string {
+    foreach ($resetMails() as $mm) {
+        if (find_password_reset($tokenFrom($mm))) {
+            return $tokenFrom($mm);
+        }
+    }
+    return '';
+};
+$n0 = count(glob($tmp . '/mail/*.json'));
+request_password_reset('niemand@example.ch');
+check('Unbekannte Adresse: keine Mail, kein Eintrag', count(glob($tmp . '/mail/*.json')) === $n0 && (int)db_one('SELECT COUNT(*) c FROM password_resets')['c'] === 0);
+request_password_reset('TEIL@example.ch');
+$rm = $resetMails();
+$tok1 = $tokenFrom(end($rm));
+check('Link per Mail in Sprache des Kontos', count($rm) === 1 && strlen($tok1) >= 40 && str_contains(end($rm)['body'], 'r=reset'));
+check('Nur Hash gespeichert', db_one('SELECT token_hash FROM password_resets')['token_hash'] === hash('sha256', $tok1) && !db_one('SELECT 1 FROM password_resets WHERE token_hash = ?', [$tok1]));
+check('Link gültig', ($r1 = find_password_reset($tok1)) !== null && (int)$r1['user_id'] === $member);
+request_password_reset('teil@example.ch');
+$tok2 = $validToken();
+check('Neuer Link macht alten ungültig', find_password_reset($tok1) === null && $tok2 !== '' && $tok2 !== $tok1
+    && (int)db_one('SELECT COUNT(*) c FROM password_resets WHERE used_at IS NULL')['c'] === 1);
+request_password_reset('teil@example.ch');
+request_password_reset('teil@example.ch');
+check('Höchstens 3 Links pro Stunde', count($resetMails()) === 3);
+$tok3 = $validToken();
+check('Ungültige Tokens abgelehnt', find_password_reset('') === null && find_password_reset('x<script>') === null && find_password_reset(str_repeat('a', 43)) === null);
+$sv = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$member])['session_version'];
+complete_password_reset(find_password_reset($tok3), 'VergessenNeu123');
+$mu = db_one('SELECT * FROM users WHERE id = ?', [$member]);
+check('Neues Passwort gesetzt', attempt_login('teil@example.ch', 'VergessenNeu123') !== null && attempt_login('teil@example.ch', 'NeuesPasswort1') === null);
+check('Sitzungen abgemeldet, kein Änderungszwang', (int)$mu['session_version'] === $sv + 1 && (int)$mu['must_change_password'] === 0);
+check('Link nur einmal verwendbar', find_password_reset($tok3) === null);
+$all = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+check('Bestätigungsmail nach Änderung', count(array_filter($all, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'a été modifié'))) === 1);
+db_exec('DELETE FROM password_resets');
+db_exec("UPDATE users SET lang = 'de' WHERE id = ?", [$member]);
+request_password_reset('teil@example.ch');
+db_exec('UPDATE password_resets SET expires_at = ?', [date('Y-m-d H:i:s', time() - 60)]);
+$allDe = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+$deMail = array_values(array_filter($allDe, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'Passwort zurücksetzen')));
+check('Abgelaufener Link ungültig', count($deMail) === 1 && find_password_reset($tokenFrom($deMail[0])) === null);
+
 echo "Vereinseinstellungen\n";
 check('Standardname ohne Einstellung', club_name() === config('app_name'));
 setting_set('club_name', 'SLRG Testsektion');

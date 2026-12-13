@@ -96,6 +96,50 @@ switch ($route) {
         render('auth_login', compact('error', 'email'));
         break;
 
+    case 'forgot':
+        if (current_user()) {
+            redirect(url('account') . '#password');
+        }
+        $errors = [];
+        $email = '';
+        $sent = false;
+        if (is_post()) {
+            require_post();
+            $email = post_str('email', 190);
+            if (!valid_email($email)) {
+                $errors['email'] = t('validation.email');
+            } else {
+                request_password_reset($email);
+                usleep(random_int(200000, 500000));  // Antwortzeit verrät nicht, ob ein Konto existiert
+                $sent = true;
+            }
+        }
+        render('auth_forgot', compact('errors', 'email', 'sent'));
+        break;
+
+    case 'reset':
+        if (current_user()) {
+            logout_user();   // Link gehört evtl. zu einem anderen Konto
+        }
+        $token = get_str('t', 120);
+        $reset = find_password_reset($token);
+        $errors = [];
+        if ($reset && is_post()) {
+            require_post();
+            $new = (string)($_POST['password'] ?? '');
+            if ($p = password_problem($new)) {
+                $errors['password'] = $p;
+            } elseif ($new !== ($_POST['password2'] ?? '')) {
+                $errors['password2'] = t('auth.password_mismatch');
+            } else {
+                complete_password_reset($reset, $new);
+                flash('success', t('reset.done'));
+                redirect(url('login'));
+            }
+        }
+        render('auth_reset', compact('reset', 'token', 'errors'));
+        break;
+
     case 'logout':
         require_post();
         logout_user();

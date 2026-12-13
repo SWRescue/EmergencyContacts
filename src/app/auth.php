@@ -146,6 +146,61 @@ function set_user_password(int $userId, string $password, bool $mustChange): voi
     );
 }
 
+const RESET_TTL_MINUTES = 60;
+const RESET_MAX_PER_HOUR = 3;
+
+/**
+ * Passwort vergessen: Link per E-Mail schicken. Gibt immer dasselbe zurück, damit
+ * nicht erkennbar ist, ob ein Konto existiert. Höchstens 3 Links pro Stunde und Konto.
+ */
+function request_password_reset(string $email): void
+{
+    $u = find_user_by_email($email);
+    db_exec('DELETE FROM password_resets WHERE expires_at < ?', [date('Y-m-d H:i:s', time() - 86400)]);
+    if (!$u) {
+        app_log('Passwort vergessen: unbekannte Adresse');
+        return;
+    }
+    $recent = (int)db_one('SELECT COUNT(*) c FROM password_resets WHERE user_id = ? AND created_at > ?', [$u['id'], date('Y-m-d H:i:s', time() - 3600)])['c'];
+    if ($recent >= RESET_MAX_PER_HOUR) {
+        app_log("Passwort vergessen: Limit erreicht user={$u['id']}");
+        return;
+    }
+    // Ältere, noch offene Links werden ungültig
+    db_exec('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', [now(), $u['id']]);
+    $token = random_token(32);
+    db_insert(
+        'INSERT INTO password_resets (user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)',
+        [$u['id'], hash('sha256', $token), now(), date('Y-m-d H:i:s', time() + RESET_TTL_MINUTES * 60)]
+    );
+    $vars = ['name' => $u['name'], 'link' => absolute_url('reset', ['t' => $token]), 'minutes' => RESET_TTL_MINUTES];
+    send_mail($u['email'], t_lang($u['lang'], 'mail.reset.subject', $vars), t_lang($u['lang'], 'mail.reset.body', $vars));
+    app_log("Passwort vergessen: Link gesendet user={$u['id']}");
+}
+
+/** Gültigen (unbenutzten, nicht abgelaufenen) Reset-Eintrag zum Token finden. */
+function find_password_reset(string $token): ?array
+{
+    if (!preg_match('/^[A-Za-z0-9_-]{20,100}$/', $token)) {
+        return null;
+    }
+    return db_one(
+        'SELECT r.*, u.email, u.name, u.lang FROM password_resets r JOIN users u ON u.id = r.user_id
+         WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at >= ?',
+        [hash('sha256', $token), now()]
+    );
+}
+
+/** Neues Passwort über den Link setzen; meldet alle Sitzungen ab und informiert die Person. */
+function complete_password_reset(array $reset, string $password): void
+{
+    set_user_password((int)$reset['user_id'], $password, false);
+    db_exec('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', [now(), $reset['user_id']]);
+    $vars = ['name' => $reset['name'], 'time' => format_datetime(now()), 'link' => absolute_url('forgot')];
+    send_mail($reset['email'], t_lang($reset['lang'], 'mail.password_changed.subject', $vars), t_lang($reset['lang'], 'mail.password_changed.body', $vars));
+    app_log("Passwort vergessen: neues Passwort gesetzt user={$reset['user_id']}");
+}
+
 /** Zufälliges, gut lesbares Passwort (ohne verwechselbare Zeichen). */
 function generate_password(int $length = 16): string
 {

@@ -139,6 +139,18 @@ function db_migrate(): void
             )',
             'CREATE INDEX idx_admin_log_target ON admin_log(target_user_id)',
         ],
+        4 => [
+            // Passwort vergessen: einmalige Links, nur der Hash des Tokens wird gespeichert
+            'CREATE TABLE password_resets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT
+            )',
+            'CREATE INDEX idx_pw_reset_user ON password_resets(user_id)',
+        ],
     ];
 
     foreach ($migrations as $v => $statements) {
