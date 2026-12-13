@@ -39,8 +39,8 @@
       '  <h2 id="confirm-title"></h2>' +
       '  <p id="confirm-text"></p>' +
       '  <div class="confirm-actions">' +
-      '    <button type="button" class="btn" data-confirm-cancel></button>' +
       '    <button type="button" class="btn btn-danger" data-confirm-ok></button>' +
+      '    <button type="button" class="btn" data-confirm-cancel></button>' +
       '  </div>' +
       '</div>';
     d.querySelector('[data-confirm-cancel]').textContent = body.getAttribute('data-confirm-cancel') || 'Cancel';
