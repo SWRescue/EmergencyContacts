@@ -22,6 +22,30 @@
     }
     if (ev.target.closest('[data-print]')) {
       window.print();
+      return;
+    }
+    // Vorlage (z. B. Impressum, Datenschutz) in ein Textfeld einfügen
+    var tplBtn = ev.target.closest('[data-template]');
+    if (tplBtn) {
+      var tpl = document.getElementById(tplBtn.getAttribute('data-template'));
+      var area = document.getElementById(tplBtn.getAttribute('data-target'));
+      if (!tpl || !area) return;
+      var fill = function () {
+        area.value = tpl.content ? tpl.content.textContent : tpl.textContent;
+        area.scrollTop = 0;
+        // Ersten Platzhalter markieren, damit man gleich lostippen kann
+        var m = /\[[^\[\]\n]{2,100}\]/.exec(area.value);
+        if (m) {
+          area.setSelectionRange(m.index, m.index + m[0].length);
+        }
+        area.focus({ preventScroll: false });
+      };
+      if (area.value.trim() === '') {
+        fill();
+      } else {
+        confirmDialog(tplBtn.getAttribute('data-replace') || 'Replace?', tplBtn.textContent.trim(), true)
+          .then(function (yes) { if (yes) fill(); });
+      }
     }
   });
 
@@ -54,17 +78,24 @@
   }
 
   function askConfirm(form, submitter) {
+    var btn = submitter || form.querySelector('[type=submit]');
+    return confirmDialog(
+      form.getAttribute('data-confirm'),
+      form.getAttribute('data-confirm-ok') || (btn && btn.textContent.trim()) || 'OK',
+      !!form.querySelector('.btn-danger, .btn-danger-outline')
+    );
+  }
+
+  function confirmDialog(message, okLabel, danger) {
     if (typeof HTMLDialogElement !== 'function') {
-      return Promise.resolve(window.confirm(form.getAttribute('data-confirm')));
+      return Promise.resolve(window.confirm(message));
     }
     dialog = dialog || buildDialog();
     var ok = dialog.querySelector('[data-confirm-ok]');
-    var btn = submitter || form.querySelector('[type=submit]');
-    ok.textContent = form.getAttribute('data-confirm-ok') || (btn && btn.textContent.trim()) || 'OK';
-    var danger = !!form.querySelector('.btn-danger, .btn-danger-outline');
+    ok.textContent = okLabel;
     ok.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
     dialog.classList.toggle('is-danger', danger);
-    dialog.querySelector('#confirm-text').textContent = form.getAttribute('data-confirm');
+    dialog.querySelector('#confirm-text').textContent = message;
     dialog.returnValue = '';
     return new Promise(function (resolve) {
       dialog.addEventListener('close', function onClose() {

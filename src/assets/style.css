@@ -233,3 +233,8 @@ input.secret { font-family: ui-monospace, Consolas, monospace; font-size: 1.1rem
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 @keyframes confirm-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .confirm-dialog[open] { animation: none; } }
+
+/* Vorlagen für Impressum und Datenschutz */
+.legal-field { margin-bottom: 14px; }
+.legal-field .field { margin-bottom: 6px; }
+.legal-field textarea { font-size: .9rem; line-height: 1.45; }

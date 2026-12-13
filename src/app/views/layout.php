@@ -12,7 +12,7 @@ $langs = enabled_langs();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title><?= h(($title ?? '') !== '' ? $title . ' · ' : '') ?><?= h($club) ?></title>
-<link rel="stylesheet" href="assets/style.css?v=8">
+<link rel="stylesheet" href="assets/style.css?v=9">
 <link rel="stylesheet" href="<?= h(url('theme.css', ['v' => substr(md5((string)setting('primary_color')), 0, 8)])) ?>">
 <link rel="icon" href="<?= h(logo_url()) ?>">
 </head>
@@ -55,6 +55,6 @@ $langs = enabled_langs();
     <a href="<?= h(url('legal')) ?>#privacy"><?= h(t('legal.privacy')) ?></a>
   </span>
 </footer>
-<script src="assets/app.js?v=3"></script>
+<script src="assets/app.js?v=5"></script>
 </body>
 </html>

@@ -135,10 +135,29 @@
 
   <section class="card">
     <h2><?= h(t('legal.title')) ?></h2>
-    <?= field('imprint', t('legal.imprint'), $s['imprint'], $errors, ['type' => 'textarea', 'rows' => 5, 'hint' => t('admin.imprint_hint')]) ?>
+    <p class="hint"><?= h(t('admin.legal_template_hint')) ?></p>
+    <?php
+      $legalOpen = [];
+      foreach (array_merge(['imprint'], array_map(fn($c) => 'privacy_' . $c, array_keys(SUPPORTED_LANGS))) as $k) {
+          $legalOpen = array_merge($legalOpen, legal_placeholders((string)($s[$k] ?? '')));
+      }
+      $legalOpen = array_values(array_unique($legalOpen));
+    ?>
+    <?php if ($legalOpen): ?>
+      <div class="flash flash-error" role="status"><?= h(t('admin.legal_placeholders_open', ['count' => count($legalOpen), 'list' => implode(', ', array_slice($legalOpen, 0, 6)) . (count($legalOpen) > 6 ? ', …' : '')])) ?></div>
+    <?php endif; ?>
+    <div class="legal-field">
+      <?= field('imprint', t('legal.imprint'), $s['imprint'], $errors, ['type' => 'textarea', 'rows' => 8, 'hint' => t('admin.imprint_hint')]) ?>
+      <button type="button" class="btn btn-small" data-replace="<?= h(t('admin.legal_replace_confirm')) ?>" data-template="tpl_imprint" data-target="f_imprint"><?= h(t('admin.legal_insert_template')) ?></button>
+      <template id="tpl_imprint"><?= h(imprint_template(current_lang())) ?></template>
+    </div>
     <p class="hint"><?= h(t('admin.privacy_hint')) ?></p>
     <?php foreach (SUPPORTED_LANGS as $code => $name): ?>
-      <?= field('privacy_' . $code, t('legal.privacy') . ' – ' . $name, $s['privacy_' . $code] ?? '', $errors, ['type' => 'textarea', 'rows' => 5]) ?>
+      <div class="legal-field">
+        <?= field('privacy_' . $code, t('legal.privacy') . ' – ' . $name, $s['privacy_' . $code] ?? '', $errors, ['type' => 'textarea', 'rows' => 8]) ?>
+        <button type="button" class="btn btn-small" data-replace="<?= h(t('admin.legal_replace_confirm')) ?>" data-template="tpl_privacy_<?= h($code) ?>" data-target="f_privacy_<?= h($code) ?>"><?= h(t('admin.legal_insert_template')) ?></button>
+        <template id="tpl_privacy_<?= h($code) ?>"><?= h(privacy_template($code)) ?></template>
+      </div>
     <?php endforeach; ?>
   </section>
 

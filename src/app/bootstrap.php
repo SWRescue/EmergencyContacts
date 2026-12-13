@@ -85,6 +85,7 @@ require APP_DIR . '/participant.php';
 require APP_DIR . '/events.php';
 require APP_DIR . '/pdf.php';
 require APP_DIR . '/admin.php';
+require APP_DIR . '/legal_templates.php';
 
 if (PHP_SAPI !== 'cli') {
     session_save_path($dataDir . '/sessions');
