@@ -174,6 +174,46 @@ $html = ob_get_clean();
 check('Druckansicht in Sprache der Person', str_contains($html, 'Renseignements sur les données personnelles') && str_contains($html, 'Penicillin') && str_contains($html, 'Test Sprache'));
 check('Druckansicht maskiert HTML', !str_contains($html, '<script'));
 
+echo "Auskunft: Benachrichtigung und PDF\n";
+$logsBefore = (int)db_one('SELECT COUNT(*) c FROM access_log WHERE registration_id = ?', [$acc['id']])['c'];
+$mailCount = count(glob($tmp . '/mail/*.json'));
+check('Benachrichtigungsadressen ohne Duplikate', extract_notify_addresses($x) === ['teil@example.ch', 'anna@example.ch']);
+$sent = notify_data_extract($adminUser, $m);
+$newMails = array_map(fn($f) => json_decode((string)file_get_contents($f), true), array_slice(glob($tmp . '/mail/*.json'), 0));
+$extractMails = array_values(array_filter($newMails, fn($mm) => str_contains($mm['subject'], 'consultées')));
+check('Person benachrichtigt (alle Adressen, ihre Sprache)', $sent === 2 && count(glob($tmp . '/mail/*.json')) === $mailCount + 2 && count($extractMails) === 2);
+check('Mail nennt Admin', str_contains($extractMails[0]['body'], 'Olga Orga'));
+$logsAfter = db_all('SELECT * FROM access_log WHERE registration_id = ? ORDER BY id DESC', [$acc['id']]);
+check('Zugriff bei der Anmeldung protokolliert', count($logsAfter) === $logsBefore + 1 && $logsAfter[0]['reason'] === 'Renseignements sur les données par un admin' && (int)$logsAfter[0]['notified'] === 1);
+
+$ref = new ReflectionClassConstant('SimplePdf', 'WIDTHS');
+check('Zeichenbreiten vollständig', count($ref->getValue()['F1']) === 95 && count($ref->getValue()['F2']) === 95);
+$x = user_data_extract($member);
+$pdf = user_extract_pdf($x, 'de');
+check('PDF-Grundstruktur', str_starts_with($pdf, '%PDF-1.4') && str_ends_with(rtrim($pdf), '%%EOF'));
+preg_match('/startxref\n(\d+)\n/', $pdf, $mm);
+check('PDF-Querverweis zeigt auf xref', substr($pdf, (int)$mm[1], 4) === 'xref');
+preg_match_all('/^(\d+) 0 obj$/m', $pdf, $objs, PREG_OFFSET_CAPTURE);
+preg_match_all('/^(\d{10}) 00000 n $/m', $pdf, $offs);
+$okOffsets = count($objs[1]) === count($offs[1]);
+foreach ($objs[1] as $i => $o) {
+    $okOffsets = $okOffsets && (int)$offs[1][(int)$o[0] - 1] === $o[1];
+}
+check('PDF-Objekt-Offsets stimmen', $okOffsets);
+$plain = '';
+preg_match_all('/\nstream\n(.*?)\nendstream/s', $pdf, $streams);
+foreach ($streams[1] as $raw) {
+    $plain .= function_exists('gzuncompress') ? (@gzuncompress($raw) ?: $raw) : $raw;
+}
+check('PDF enthält Angaben', str_contains($plain, 'Penicillin') && str_contains($plain, '(Auskunft '));
+check('PDF: Umlaute als WinAnsi', str_contains($plain, mb_convert_encoding('Persönliche Angaben', 'Windows-1252', 'UTF-8')));
+$big = new SimplePdf('Test');
+for ($i = 0; $i < 200; $i++) { $big->text("Zeile $i mit (Klammern) und Backslash \\ – äöü"); }
+$bigPdf = $big->output('Test');
+check('PDF: automatischer Seitenumbruch', preg_match('/\/Count (\d+)/', $bigPdf, $c) && (int)$c[1] >= 3);
+check('Dateiname ohne Sonderzeichen', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf') === 'datenauskunft-' . trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(@iconv('UTF-8', 'ASCII//TRANSLIT', 'Zoë Müller-Ägerter'))), '-') . '-' . date('Y-m-d') . '.pdf'
+    && preg_match('/^datenauskunft-[a-z0-9-]+-\d{4}-\d{2}-\d{2}\.pdf$/', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf')));
+
 echo "Vereinseinstellungen\n";
 check('Standardname ohne Einstellung', club_name() === config('app_name'));
 setting_set('club_name', 'SLRG Testsektion');

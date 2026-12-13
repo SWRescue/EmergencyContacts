@@ -632,7 +632,11 @@ switch ($route) {
             require_post();
             $action = post_str('action', 20);
             $adminFull = db_one('SELECT password_hash FROM users WHERE id = ?', [$user['id']]);
-            if (!password_verify((string)($_POST['admin_password'] ?? ''), $adminFull['password_hash'])) {
+            // Nach bestätigter Auskunft darf sie 10 Minuten lang ohne erneute Passworteingabe
+            // in anderen Formaten heruntergeladen werden (z. B. PDF aus der Druckansicht).
+            $grantKey = 'extract_grant_' . (int)$target['id'];
+            $granted = $action === 'extract' && post_str('grant', 10) === '1' && ($_SESSION[$grantKey] ?? 0) > time() - 600;
+            if (!$granted && !password_verify((string)($_POST['admin_password'] ?? ''), $adminFull['password_hash'])) {
                 $errors[$action . '_admin_password'] = t('auth.invalid_password');
             } elseif ($action === 'password') {
                 $manual = (string)($_POST['new_password'] ?? '');
@@ -653,20 +657,35 @@ switch ($route) {
                     $shown = ['password' => $new, 'mailed' => $mailed];
                 }
             } elseif ($action === 'extract') {
-                $format = post_str('format', 5) === 'json' ? 'json' : 'html';
+                $format = post_str('format', 5);
+                $format = in_array($format, ['html', 'pdf', 'json'], true) ? $format : 'html';
                 $lang = post_str('lang', 5);
                 $lang = isset(SUPPORTED_LANGS[$lang]) ? $lang : $target['lang'];
+                // Die Person wird benachrichtigt, sobald ein Admin ihre Daten einsieht
+                // (nicht erneut beim Herunterladen derselben Auskunft in einem anderen Format).
+                $notified = null;
+                if (!$granted) {
+                    $notified = notify_data_extract($user, $target);
+                    $_SESSION[$grantKey] = time();
+                }
                 // Zuerst protokollieren, damit die Auskunft ihre eigene Erstellung enthält
-                admin_log($user, $target, 'data_extract', $format);
+                admin_log($user, $target, 'data_extract', $format . ($notified !== null ? ', notified=' . $notified : ''));
                 $extract = user_data_extract((int)$target['id']);
                 if ($format === 'json') {
-                    $file = 'datenauskunft-' . preg_replace('/[^a-z0-9]+/i', '-', strtolower($target['name'])) . '-' . date('Y-m-d') . '.json';
                     header('Content-Type: application/json; charset=utf-8');
-                    header('Content-Disposition: attachment; filename="' . $file . '"');
+                    header('Content-Disposition: attachment; filename="' . extract_filename($target, 'json') . '"');
                     echo json_encode($extract, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                     exit;
                 }
-                render('admin_extract', ['x' => $extract, 'lang' => $lang, 'target' => $target]);
+                if ($format === 'pdf') {
+                    $pdf = user_extract_pdf($extract, $lang);
+                    header('Content-Type: application/pdf');
+                    header('Content-Disposition: attachment; filename="' . extract_filename($target, 'pdf') . '"');
+                    header('Content-Length: ' . strlen($pdf));
+                    echo $pdf;
+                    exit;
+                }
+                render('admin_extract', ['x' => $extract, 'lang' => $lang, 'target' => $target, 'notified' => $notified]);
                 break;
             }
         }

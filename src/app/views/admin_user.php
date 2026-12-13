@@ -56,7 +56,7 @@ $err = fn(string $k) => isset($errors[$k]) ? '<small class="error">' . h($errors
     <?= csrf_field() ?><input type="hidden" name="action" value="extract">
     <div class="row2">
       <?= field('lang', t('admin.language'), $target['lang'], $errors, ['type' => 'select', 'options' => SUPPORTED_LANGS]) ?>
-      <?= field('format', t('admin.extract_format'), 'html', $errors, ['type' => 'select', 'options' => ['html' => t('admin.extract_html'), 'json' => t('admin.extract_json')]]) ?>
+      <?= field('format', t('admin.extract_format'), 'html', $errors, ['type' => 'select', 'options' => ['html' => t('admin.extract_html'), 'pdf' => t('admin.extract_pdf'), 'json' => t('admin.extract_json')]]) ?>
     </div>
     <div class="field<?= isset($errors['extract_admin_password']) ? ' has-error' : '' ?>">
       <label for="f_ex_admin"><?= h(t('admin.confirm_own_password')) ?></label>

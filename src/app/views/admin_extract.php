@@ -37,10 +37,19 @@ $showData = function (array $d) use ($T): void {
 <div class="page-head no-print">
   <h1><?= h($T('extract.title')) ?></h1>
   <div class="actions">
-    <button type="button" class="btn btn-primary" data-print><?= h(t('common.print')) ?></button>
+    <form method="post" action="<?= h(url('admin/user', ['id' => $target['id']])) ?>" class="inline">
+      <?= csrf_field() ?>
+      <input type="hidden" name="action" value="extract"><input type="hidden" name="grant" value="1">
+      <input type="hidden" name="format" value="pdf"><input type="hidden" name="lang" value="<?= h($lang) ?>">
+      <button type="submit" class="btn btn-primary"><?= h(t('admin.extract_download_pdf')) ?></button>
+    </form>
+    <button type="button" class="btn" data-print><?= h(t('common.print')) ?></button>
     <a class="btn" href="<?= h(url('admin/user', ['id' => $target['id']])) ?>"><?= h(t('common.back')) ?></a>
   </div>
 </div>
+<?php if (isset($notified)): ?>
+  <div class="flash <?= $notified > 0 ? 'flash-info' : 'flash-error' ?> no-print" role="status"><?= h($notified > 0 ? t('admin.extract_notified', ['count' => $notified]) : t('admin.extract_not_notified')) ?></div>
+<?php endif; ?>
 <p class="hint no-print"><?= h(t('admin.extract_print_hint')) ?></p>
 
 <article class="extract" lang="<?= h($lang) ?>">
