@@ -122,6 +122,23 @@ function db_migrate(): void
             "UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)",
             'CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         ],
+        3 => [
+            // Sitzungen nach Passwort-Reset ungültig machen; vom Admin gesetzte Passwörter müssen geändert werden
+            'ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0',
+            'ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0',
+            // Protokoll der Admin-Aktionen (Passwort gesetzt, Auskunft erstellt, Rolle geändert, Konto gelöscht)
+            'CREATE TABLE admin_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                admin_name TEXT NOT NULL,
+                target_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                target_label TEXT NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT \'\',
+                created_at TEXT NOT NULL
+            )',
+            'CREATE INDEX idx_admin_log_target ON admin_log(target_user_id)',
+        ],
     ];
 
     foreach ($migrations as $v => $statements) {

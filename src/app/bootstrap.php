@@ -83,6 +83,7 @@ require APP_DIR . '/auth.php';
 require APP_DIR . '/mailer.php';
 require APP_DIR . '/participant.php';
 require APP_DIR . '/events.php';
+require APP_DIR . '/admin.php';
 
 if (PHP_SAPI !== 'cli') {
     session_save_path($dataDir . '/sessions');

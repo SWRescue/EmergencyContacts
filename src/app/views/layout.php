@@ -12,7 +12,7 @@ $langs = enabled_langs();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title><?= h(($title ?? '') !== '' ? $title . ' · ' : '') ?><?= h($club) ?></title>
-<link rel="stylesheet" href="assets/style.css?v=5">
+<link rel="stylesheet" href="assets/style.css?v=6">
 <link rel="stylesheet" href="<?= h(url('theme.css', ['v' => substr(md5((string)setting('primary_color')), 0, 8)])) ?>">
 <link rel="icon" href="<?= h(logo_url()) ?>">
 </head>

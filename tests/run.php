@@ -138,6 +138,42 @@ check('Anmeldung an abgeschlossenem Event gelöscht', find_registration_by_token
 $kept = find_registration_by_token($openReg['edit_token']);
 check('Anmeldung an offenem Event bleibt anonym', $kept !== null && $kept['user_id'] === null);
 
+echo "Admin: Passwort setzen und Datenschutzauskunft\n";
+$pw = generate_password();
+check('Erzeugtes Passwort', strlen($pw) === 16 && !preg_match('/[0O1lI]/', $pw) && password_problem($pw) === null);
+$before = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$member])['session_version'];
+set_user_password($member, 'NeuesPasswort1', true);
+$m = db_one('SELECT * FROM users WHERE id = ?', [$member]);
+check('Neues Passwort gilt, altes nicht', attempt_login('teil@example.ch', 'NeuesPasswort1') !== null && attempt_login('teil@example.ch', 'sehrgeheim123') === null);
+check('Passwortwechsel erzwungen', (int)$m['must_change_password'] === 1);
+check('Alte Sitzungen ungültig', (int)$m['session_version'] === $before + 1);
+$_SESSION = ['user_id' => $member, 'sv' => $before];
+check('Sitzung mit alter Version abgemeldet', current_user() === null && !isset($_SESSION['user_id']));
+$_SESSION = [];
+
+$adminUser = db_one('SELECT * FROM users WHERE id = ?', [$owner]);
+admin_log($adminUser, $m, 'password_reset');
+check('Admin-Aktion protokolliert', count(admin_log_for_user($member)) === 1 && admin_log_for_user($member)[0]['admin_name'] === 'Olga Orga');
+$x = user_data_extract($member);
+check('Auskunft: Kontodaten', $x['account']['email'] === 'teil@example.ch' && !isset($x['account']['password_hash']));
+check('Auskunft: Anmeldung entschlüsselt', count($x['registrations']) === 1 && $x['registrations'][0]['data']['allergies'] === 'Penicillin');
+check('Auskunft: Zugriffsprotokoll', count($x['registrations'][0]['access_log']) === 1 && $x['registrations'][0]['access_log'][0]['reason'] === 'Test Sprache');
+check('Auskunft: Admin-Aktionen', count($x['admin_actions']) === 1 && $x['admin_actions'][0]['action'] === 'password_reset');
+check('Auskunft: Verantwortliche Stelle', $x['controller']['name'] === club_name());
+check('Auskunft als JSON', json_decode(json_encode($x, JSON_UNESCAPED_UNICODE), true) === $x);
+$xo = user_data_extract($owner);
+$json = json_encode($xo, JSON_UNESCAPED_UNICODE);
+check('Auskunft: eigene Notfallzugriffe ohne Namen Betroffener', count($xo['emergency_accesses_as_team_member']) >= 1 && !str_contains($json, 'Anna') && !str_contains($json, 'Penicillin'));
+check('Auskunft: Team-Mitgliedschaft', count(array_filter($xo['team_memberships'], fn($t) => $t['role'] === 'owner')) >= 1);
+check('Auskunft für unbekanntes Konto', user_data_extract(999999) === null);
+$lang = 'fr';
+$target = $m;
+ob_start();
+include __DIR__ . '/../src/app/views/admin_extract.php';
+$html = ob_get_clean();
+check('Druckansicht in Sprache der Person', str_contains($html, 'Renseignements sur les données personnelles') && str_contains($html, 'Penicillin') && str_contains($html, 'Test Sprache'));
+check('Druckansicht maskiert HTML', !str_contains($html, '<script'));
+
 echo "Vereinseinstellungen\n";
 check('Standardname ohne Einstellung', club_name() === config('app_name'));
 setting_set('club_name', 'SLRG Testsektion');

@@ -26,7 +26,13 @@ In `config.php` bleibt nur, was der Server vor dem Start braucht: Betriebsmodus 
 
 Der Vereinsname erscheint auch als Absender und in der Signatur der E-Mails. Notfall- und Lösch-Elemente bleiben unabhängig von der Vereinsfarbe rot.
 
-**Rollen:** *Mitglied* (eigene Anmeldungen), *Organisator:in* (darf Events anlegen), *Admin* (zusätzlich Einstellungen und Rollen). Jede Person kann ein Konto erstellen; Organisator:innen werden unter **Benutzer & Rollen** freigegeben. Dort können Admins auch Konten löschen: Anmeldungen an laufenden Events bleiben dabei anonym bis zum Ablauf der Zugriffsfrist bestehen, offene Events der Person gehen an den löschenden Admin über. Das erste Konto einer neuen Installation wird automatisch Admin. Rollen lassen sich auch auf dem Server setzen:
+**Rollen:** *Mitglied* (eigene Anmeldungen), *Organisator:in* (darf Events anlegen), *Admin* (zusätzlich Einstellungen und Rollen). Jede Person kann ein Konto erstellen; Organisator:innen werden unter **Benutzer & Rollen** freigegeben. Ein Klick auf den Namen öffnet die Detailseite eines Kontos. Dort können Admins:
+
+- **Passwort neu setzen** (erzeugt oder selbst gewählt, optional per E-Mail): Die Person wird auf allen Geräten abgemeldet und muss das Passwort bei der nächsten Anmeldung ändern.
+- **Datenschutzauskunft** nach Art. 25 DSG erstellen, als Druckansicht (PDF) oder JSON in der Sprache der Person: Kontodaten, Profil, Anmeldungen mit Notfall- und Gesundheitsangaben, Zugriffsprotokolle, Team-Mitgliedschaften, Admin-Aktionen sowie Zweck, Empfänger und Aufbewahrung.
+- **Konto löschen**: Anmeldungen an laufenden Events bleiben anonym bis zum Ablauf der Zugriffsfrist bestehen, offene Events der Person gehen an den löschenden Admin über.
+
+Passwort setzen und Auskunft erstellen verlangen das eigene Admin-Passwort. Alle Admin-Aktionen (auch Rollenänderungen und Löschungen) werden im Admin-Protokoll festgehalten. Das erste Konto einer neuen Installation wird automatisch Admin. Rollen lassen sich auch auf dem Server setzen:
 
 ```bash
 php cli/users.php list
@@ -34,6 +40,10 @@ php cli/users.php list
 
 ```bash
 php cli/users.php role vorstand@example.ch admin
+```
+
+```bash
+php cli/users.php password vorstand@example.ch
 ```
 
 ## Struktur

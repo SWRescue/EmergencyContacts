@@ -21,6 +21,13 @@ if ($route === 'lang') {
     redirect($back !== '' && str_starts_with($back, 'index.php') ? $back : url());
 }
 
+// Vom Admin gesetztes Passwort muss zuerst geändert werden
+$me = current_user();
+if ($me && (int)$me['must_change_password'] === 1 && !in_array($route, ['account', 'logout', 'theme.css', 'logo', 'legal'], true)) {
+    flash('info', t('account.must_change_password'));
+    redirect(url('account') . '#password');
+}
+
 switch ($route) {
     case '':
         render('home', ['user' => current_user()]);
@@ -121,8 +128,13 @@ switch ($route) {
                     $errors['current_password'] = t('auth.invalid_password');
                 } elseif ($p = password_problem($new)) {
                     $errors['new_password'] = $p;
+                } elseif (password_verify($new, $full['password_hash'])) {
+                    $errors['new_password'] = t('account.password_same');
                 } else {
-                    db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($new, PASSWORD_DEFAULT), $user['id']]);
+                    // Andere Sitzungen werden abgemeldet, diese bleibt angemeldet
+                    set_user_password((int)$user['id'], $new, false);
+                    $_SESSION['sv'] = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$user['id']])['session_version'];
+                    session_regenerate_id(true);
                     flash('success', t('auth.password_changed'));
                     redirect(url('account'));
                 }
@@ -584,6 +596,7 @@ switch ($route) {
                     flash('error', t('admin.cannot_delete_self'));
                 } else {
                     $moved = user_open_event_count($uid);
+                    admin_log($user, $target, 'user_deleted', $moved > 0 ? 'events_transferred=' . $moved : '');
                     delete_user_account($uid, (int)$user['id']);
                     flash('success', t('admin.user_deleted', ['name' => $target['name']])
                         . ($moved > 0 ? ' ' . t('admin.events_transferred', ['count' => $moved]) : ''));
@@ -592,8 +605,9 @@ switch ($route) {
                 flash('error', t('error.not_found'));
             } elseif ($uid === (int)$user['id'] && $role !== 'admin') {
                 flash('error', t('admin.cannot_demote_self'));
-            } else {
+            } elseif ($role !== $target['role']) {
                 db_exec('UPDATE users SET role = ? WHERE id = ?', [$role, $uid]);
+                admin_log($user, $target, 'role_changed', $target['role'] . ' → ' . $role);
                 if ($role !== 'user' && $target['role'] === 'user') {
                     send_mail($target['email'], t_lang($target['lang'], 'mail.organizer.subject', ['club' => club_name()]),
                         t_lang($target['lang'], 'mail.organizer.body', ['name' => $target['name'], 'club' => club_name(), 'link' => absolute_url('event/new')]));
@@ -607,6 +621,64 @@ switch ($route) {
             ? db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u ORDER BY CASE u.role WHEN \'admin\' THEN 0 WHEN \'organizer\' THEN 1 ELSE 2 END, u.name')
             : db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u WHERE u.name LIKE ? OR u.email LIKE ? ORDER BY u.name', ['%' . $q . '%', '%' . $q . '%']);
         render('admin_users', compact('users', 'q', 'user'));
+        break;
+
+    case 'admin/user':
+        $user = require_admin();
+        $target = db_one('SELECT * FROM users WHERE id = ?', [(int)get_str('id', 12)]) ?? not_found();
+        $errors = [];
+        $shown = null;
+        if (is_post()) {
+            require_post();
+            $action = post_str('action', 20);
+            $adminFull = db_one('SELECT password_hash FROM users WHERE id = ?', [$user['id']]);
+            if (!password_verify((string)($_POST['admin_password'] ?? ''), $adminFull['password_hash'])) {
+                $errors[$action . '_admin_password'] = t('auth.invalid_password');
+            } elseif ($action === 'password') {
+                $manual = (string)($_POST['new_password'] ?? '');
+                if ((int)$target['id'] === (int)$user['id']) {
+                    $errors['password_admin_password'] = t('admin.password_self');
+                } elseif ($manual !== '' && ($p = password_problem($manual))) {
+                    $errors['new_password'] = $p;
+                } else {
+                    $new = $manual !== '' ? $manual : generate_password();
+                    set_user_password((int)$target['id'], $new, true);
+                    $mailed = false;
+                    if (!empty($_POST['send_mail'])) {
+                        $mailed = send_mail($target['email'], t_lang($target['lang'], 'mail.password_reset.subject'),
+                            t_lang($target['lang'], 'mail.password_reset.body', ['name' => $target['name'], 'password' => $new, 'link' => absolute_url('login')]));
+                    }
+                    admin_log($user, $target, 'password_reset', $mailed ? 'mail' : '');
+                    // Passwort nur in dieser Antwort anzeigen (nicht in URL, Session oder Protokoll)
+                    $shown = ['password' => $new, 'mailed' => $mailed];
+                }
+            } elseif ($action === 'extract') {
+                $format = post_str('format', 5) === 'json' ? 'json' : 'html';
+                $lang = post_str('lang', 5);
+                $lang = isset(SUPPORTED_LANGS[$lang]) ? $lang : $target['lang'];
+                // Zuerst protokollieren, damit die Auskunft ihre eigene Erstellung enthält
+                admin_log($user, $target, 'data_extract', $format);
+                $extract = user_data_extract((int)$target['id']);
+                if ($format === 'json') {
+                    $file = 'datenauskunft-' . preg_replace('/[^a-z0-9]+/i', '-', strtolower($target['name'])) . '-' . date('Y-m-d') . '.json';
+                    header('Content-Type: application/json; charset=utf-8');
+                    header('Content-Disposition: attachment; filename="' . $file . '"');
+                    echo json_encode($extract, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    exit;
+                }
+                render('admin_extract', ['x' => $extract, 'lang' => $lang, 'target' => $target]);
+                break;
+            }
+        }
+        $stats = [
+            'events' => (int)db_one('SELECT COUNT(*) c FROM events WHERE owner_id = ?', [$target['id']])['c'],
+            'open_events' => user_open_event_count((int)$target['id']),
+            'registrations' => (int)db_one('SELECT COUNT(*) c FROM registrations WHERE user_id = ?', [$target['id']])['c'],
+            'teams' => (int)db_one('SELECT COUNT(*) c FROM event_team WHERE user_id = ?', [$target['id']])['c'],
+            'profile' => (bool)db_one('SELECT 1 FROM profiles WHERE user_id = ?', [$target['id']]),
+        ];
+        $log = admin_log_for_user((int)$target['id'], 20);
+        render('admin_user', compact('user', 'target', 'errors', 'shown', 'stats', 'log'));
         break;
 
     // ------------------------------------------------------------------ DEV

@@ -15,7 +15,7 @@
     <tbody>
     <?php foreach ($users as $u): ?>
       <tr>
-        <td><?= h($u['name']) ?></td>
+        <td><a href="<?= h(url('admin/user', ['id' => $u['id']])) ?>"><?= h($u['name']) ?></a></td>
         <td><?= h($u['email']) ?></td>
         <td><?= (int)$u['events'] ?></td>
         <td>

@@ -9,9 +9,11 @@ function current_user(): ?array
         return null;
     }
     if (!array_key_exists($id, $cache)) {
-        $cache[$id] = db_one('SELECT id, email, name, lang, role, created_at FROM users WHERE id = ?', [$id]);
-        if (!$cache[$id]) {
-            unset($_SESSION['user_id']);
+        $cache[$id] = db_one('SELECT id, email, name, lang, role, created_at, session_version, must_change_password FROM users WHERE id = ?', [$id]);
+        // Konto gelöscht oder Sitzung durch Passwort-Reset ungültig
+        if (!$cache[$id] || (int)$cache[$id]['session_version'] !== (int)($_SESSION['sv'] ?? 0)) {
+            $cache[$id] = null;
+            unset($_SESSION['user_id'], $_SESSION['sv']);
         }
     }
     return $cache[$id];
@@ -128,7 +130,31 @@ function login_user(array $user): void
 {
     session_regenerate_id(true);
     $_SESSION['user_id'] = (int)$user['id'];
+    $_SESSION['sv'] = (int)($user['session_version'] ?? 0);
     $_SESSION['lang'] = $user['lang'];
+}
+
+/**
+ * Passwort eines Kontos setzen. Alle bestehenden Sitzungen des Kontos werden ungültig.
+ * $mustChange: Die Person muss das Passwort bei der nächsten Anmeldung ändern.
+ */
+function set_user_password(int $userId, string $password, bool $mustChange): void
+{
+    db_exec(
+        'UPDATE users SET password_hash = ?, must_change_password = ?, session_version = session_version + 1 WHERE id = ?',
+        [password_hash($password, PASSWORD_DEFAULT), $mustChange ? 1 : 0, $userId]
+    );
+}
+
+/** Zufälliges, gut lesbares Passwort (ohne verwechselbare Zeichen). */
+function generate_password(int $length = 16): string
+{
+    $alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    $pw = '';
+    for ($i = 0; $i < $length; $i++) {
+        $pw .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+    }
+    return $pw;
 }
 
 function logout_user(): void

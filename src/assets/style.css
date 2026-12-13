@@ -193,3 +193,22 @@ select { max-width: 100%; padding: 9px 11px; border: 1px solid var(--border); bo
 .legal { white-space: pre-wrap; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Benutzerdetails & Datenschutzauskunft */
+.facts { display: grid; grid-template-columns: minmax(120px, 30%) 1fr; gap: 4px 16px; margin: 0 0 12px; }
+.facts dt { color: var(--muted, #5b6472); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts-wide { grid-template-columns: minmax(140px, 25%) 1fr; }
+@media (max-width: 560px) { .facts, .facts-wide { grid-template-columns: 1fr; } .facts dd { margin-bottom: 6px; } }
+input.secret { font-family: ui-monospace, Consolas, monospace; font-size: 1.1rem; letter-spacing: 0.05em; max-width: 22rem; }
+.card.highlight-card { border-color: var(--warn); }
+.extract section { margin: 0 0 24px; }
+.extract h2 { border-bottom: 1px solid var(--border); padding-bottom: 4px; margin-top: 24px; }
+.extract h4 { margin: 12px 0 4px; }
+.extract-item { border-left: 3px solid var(--border); padding-left: 12px; margin: 12px 0 20px; }
+.extract table { width: 100%; }
+@media print {
+  .extract { font-size: 10.5pt; }
+  .extract h2 { break-after: avoid; }
+  .extract-item, .extract tr { break-inside: avoid; }
+}
