@@ -138,6 +138,131 @@ check('Anmeldung an abgeschlossenem Event gelöscht', find_registration_by_token
 $kept = find_registration_by_token($openReg['edit_token']);
 check('Anmeldung an offenem Event bleibt anonym', $kept !== null && $kept['user_id'] === null);
 
+echo "Admin: Passwort setzen und Datenschutzauskunft\n";
+$pw = generate_password();
+check('Erzeugtes Passwort', strlen($pw) === 16 && !preg_match('/[0O1lI]/', $pw) && password_problem($pw) === null);
+$before = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$member])['session_version'];
+set_user_password($member, 'NeuesPasswort1', true);
+$m = db_one('SELECT * FROM users WHERE id = ?', [$member]);
+check('Neues Passwort gilt, altes nicht', attempt_login('teil@example.ch', 'NeuesPasswort1') !== null && attempt_login('teil@example.ch', 'sehrgeheim123') === null);
+check('Passwortwechsel erzwungen', (int)$m['must_change_password'] === 1);
+check('Alte Sitzungen ungültig', (int)$m['session_version'] === $before + 1);
+$_SESSION = ['user_id' => $member, 'sv' => $before];
+check('Sitzung mit alter Version abgemeldet', current_user() === null && !isset($_SESSION['user_id']));
+$_SESSION = [];
+
+$adminUser = db_one('SELECT * FROM users WHERE id = ?', [$owner]);
+admin_log($adminUser, $m, 'password_reset');
+check('Admin-Aktion protokolliert', count(admin_log_for_user($member)) === 1 && admin_log_for_user($member)[0]['admin_name'] === 'Olga Orga');
+$x = user_data_extract($member);
+check('Auskunft: Kontodaten', $x['account']['email'] === 'teil@example.ch' && !isset($x['account']['password_hash']));
+check('Auskunft: Anmeldung entschlüsselt', count($x['registrations']) === 1 && $x['registrations'][0]['data']['allergies'] === 'Penicillin');
+check('Auskunft: Zugriffsprotokoll', count($x['registrations'][0]['access_log']) === 1 && $x['registrations'][0]['access_log'][0]['reason'] === 'Test Sprache');
+check('Auskunft: Admin-Aktionen', count($x['admin_actions']) === 1 && $x['admin_actions'][0]['action'] === 'password_reset');
+check('Auskunft: Verantwortliche Stelle', $x['controller']['name'] === club_name());
+check('Auskunft als JSON', json_decode(json_encode($x, JSON_UNESCAPED_UNICODE), true) === $x);
+$xo = user_data_extract($owner);
+$json = json_encode($xo, JSON_UNESCAPED_UNICODE);
+check('Auskunft: eigene Notfallzugriffe ohne Namen Betroffener', count($xo['emergency_accesses_as_team_member']) >= 1 && !str_contains($json, 'Anna') && !str_contains($json, 'Penicillin'));
+check('Auskunft: Team-Mitgliedschaft', count(array_filter($xo['team_memberships'], fn($t) => $t['role'] === 'owner')) >= 1);
+check('Auskunft für unbekanntes Konto', user_data_extract(999999) === null);
+$lang = 'fr';
+$target = $m;
+ob_start();
+include __DIR__ . '/../src/app/views/admin_extract.php';
+$html = ob_get_clean();
+check('Druckansicht in Sprache der Person', str_contains($html, 'Renseignements sur les données personnelles') && str_contains($html, 'Penicillin') && str_contains($html, 'Test Sprache'));
+check('Druckansicht maskiert HTML', !str_contains($html, '<script'));
+
+echo "Auskunft: Benachrichtigung und PDF\n";
+$logsBefore = (int)db_one('SELECT COUNT(*) c FROM access_log WHERE registration_id = ?', [$acc['id']])['c'];
+$mailCount = count(glob($tmp . '/mail/*.json'));
+check('Benachrichtigungsadressen ohne Duplikate', extract_notify_addresses($x) === ['teil@example.ch', 'anna@example.ch']);
+$sent = notify_data_extract($adminUser, $m);
+$newMails = array_map(fn($f) => json_decode((string)file_get_contents($f), true), array_slice(glob($tmp . '/mail/*.json'), 0));
+$extractMails = array_values(array_filter($newMails, fn($mm) => str_contains($mm['subject'], 'consultées')));
+check('Person benachrichtigt (alle Adressen, ihre Sprache)', $sent === 2 && count(glob($tmp . '/mail/*.json')) === $mailCount + 2 && count($extractMails) === 2);
+check('Mail nennt Admin', str_contains($extractMails[0]['body'], 'Olga Orga'));
+$logsAfter = db_all('SELECT * FROM access_log WHERE registration_id = ? ORDER BY id DESC', [$acc['id']]);
+check('Zugriff bei der Anmeldung protokolliert', count($logsAfter) === $logsBefore + 1 && $logsAfter[0]['reason'] === 'Renseignements sur les données par un admin' && (int)$logsAfter[0]['notified'] === 1);
+
+$ref = new ReflectionClassConstant('SimplePdf', 'WIDTHS');
+check('Zeichenbreiten vollständig', count($ref->getValue()['F1']) === 95 && count($ref->getValue()['F2']) === 95);
+$x = user_data_extract($member);
+$pdf = user_extract_pdf($x, 'de');
+check('PDF-Grundstruktur', str_starts_with($pdf, '%PDF-1.4') && str_ends_with(rtrim($pdf), '%%EOF'));
+preg_match('/startxref\n(\d+)\n/', $pdf, $mm);
+check('PDF-Querverweis zeigt auf xref', substr($pdf, (int)$mm[1], 4) === 'xref');
+preg_match_all('/^(\d+) 0 obj$/m', $pdf, $objs, PREG_OFFSET_CAPTURE);
+preg_match_all('/^(\d{10}) 00000 n $/m', $pdf, $offs);
+$okOffsets = count($objs[1]) === count($offs[1]);
+foreach ($objs[1] as $i => $o) {
+    $okOffsets = $okOffsets && (int)$offs[1][(int)$o[0] - 1] === $o[1];
+}
+check('PDF-Objekt-Offsets stimmen', $okOffsets);
+$plain = '';
+preg_match_all('/\nstream\n(.*?)\nendstream/s', $pdf, $streams);
+foreach ($streams[1] as $raw) {
+    $plain .= function_exists('gzuncompress') ? (@gzuncompress($raw) ?: $raw) : $raw;
+}
+check('PDF enthält Angaben', str_contains($plain, 'Penicillin') && str_contains($plain, '(Auskunft '));
+check('PDF: Umlaute als WinAnsi', str_contains($plain, mb_convert_encoding('Persönliche Angaben', 'Windows-1252', 'UTF-8')));
+$big = new SimplePdf('Test');
+for ($i = 0; $i < 200; $i++) { $big->text("Zeile $i mit (Klammern) und Backslash \\ – äöü"); }
+$bigPdf = $big->output('Test');
+check('PDF: automatischer Seitenumbruch', preg_match('/\/Count (\d+)/', $bigPdf, $c) && (int)$c[1] >= 3);
+check('Dateiname ohne Sonderzeichen', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf') === 'datenauskunft-' . trim(preg_replace('/[^a-z0-9]+/', '-', strtolower(@iconv('UTF-8', 'ASCII//TRANSLIT', 'Zoë Müller-Ägerter'))), '-') . '-' . date('Y-m-d') . '.pdf'
+    && preg_match('/^datenauskunft-[a-z0-9-]+-\d{4}-\d{2}-\d{2}\.pdf$/', extract_filename(['name' => 'Zoë Müller-Ägerter'], 'pdf')));
+
+echo "Passwort vergessen\n";
+$resetMails = function () use ($tmp): array {
+    $all = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+    return array_values(array_filter($all, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'Réinitialiser')));
+};
+$tokenFrom = fn(array $mail): string => preg_match('/[?&]t=([A-Za-z0-9_-]+)/', $mail['body'], $mm) ? $mm[1] : '';
+// Mails derselben Sekunde haben keine feste Reihenfolge: den aktuell gültigen Link suchen
+$validToken = function () use ($resetMails, $tokenFrom): string {
+    foreach ($resetMails() as $mm) {
+        if (find_password_reset($tokenFrom($mm))) {
+            return $tokenFrom($mm);
+        }
+    }
+    return '';
+};
+$n0 = count(glob($tmp . '/mail/*.json'));
+request_password_reset('niemand@example.ch');
+check('Unbekannte Adresse: keine Mail, kein Eintrag', count(glob($tmp . '/mail/*.json')) === $n0 && (int)db_one('SELECT COUNT(*) c FROM password_resets')['c'] === 0);
+request_password_reset('TEIL@example.ch');
+$rm = $resetMails();
+$tok1 = $tokenFrom(end($rm));
+check('Link per Mail in Sprache des Kontos', count($rm) === 1 && strlen($tok1) >= 40 && str_contains(end($rm)['body'], 'r=reset'));
+check('Nur Hash gespeichert', db_one('SELECT token_hash FROM password_resets')['token_hash'] === hash('sha256', $tok1) && !db_one('SELECT 1 FROM password_resets WHERE token_hash = ?', [$tok1]));
+check('Link gültig', ($r1 = find_password_reset($tok1)) !== null && (int)$r1['user_id'] === $member);
+request_password_reset('teil@example.ch');
+$tok2 = $validToken();
+check('Neuer Link macht alten ungültig', find_password_reset($tok1) === null && $tok2 !== '' && $tok2 !== $tok1
+    && (int)db_one('SELECT COUNT(*) c FROM password_resets WHERE used_at IS NULL')['c'] === 1);
+request_password_reset('teil@example.ch');
+request_password_reset('teil@example.ch');
+check('Höchstens 3 Links pro Stunde', count($resetMails()) === 3);
+$tok3 = $validToken();
+check('Ungültige Tokens abgelehnt', find_password_reset('') === null && find_password_reset('x<script>') === null && find_password_reset(str_repeat('a', 43)) === null);
+$sv = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$member])['session_version'];
+complete_password_reset(find_password_reset($tok3), 'VergessenNeu123');
+$mu = db_one('SELECT * FROM users WHERE id = ?', [$member]);
+check('Neues Passwort gesetzt', attempt_login('teil@example.ch', 'VergessenNeu123') !== null && attempt_login('teil@example.ch', 'NeuesPasswort1') === null);
+check('Sitzungen abgemeldet, kein Änderungszwang', (int)$mu['session_version'] === $sv + 1 && (int)$mu['must_change_password'] === 0);
+check('Link nur einmal verwendbar', find_password_reset($tok3) === null);
+$all = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+check('Bestätigungsmail nach Änderung', count(array_filter($all, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'a été modifié'))) === 1);
+db_exec('DELETE FROM password_resets');
+db_exec("UPDATE users SET lang = 'de' WHERE id = ?", [$member]);
+request_password_reset('teil@example.ch');
+db_exec('UPDATE password_resets SET expires_at = ?', [date('Y-m-d H:i:s', time() - 60)]);
+$allDe = array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json'));
+$deMail = array_values(array_filter($allDe, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'Passwort zurücksetzen')));
+check('Abgelaufener Link ungültig', count($deMail) === 1 && find_password_reset($tokenFrom($deMail[0])) === null);
+
 echo "Vereinseinstellungen\n";
 check('Standardname ohne Einstellung', club_name() === config('app_name'));
 setting_set('club_name', 'SLRG Testsektion');

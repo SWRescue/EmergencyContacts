@@ -21,6 +21,13 @@ if ($route === 'lang') {
     redirect($back !== '' && str_starts_with($back, 'index.php') ? $back : url());
 }
 
+// Vom Admin gesetztes Passwort muss zuerst geändert werden
+$me = current_user();
+if ($me && (int)$me['must_change_password'] === 1 && !in_array($route, ['account', 'logout', 'theme.css', 'logo', 'legal'], true)) {
+    flash('info', t('account.must_change_password'));
+    redirect(url('account') . '#password');
+}
+
 switch ($route) {
     case '':
         render('home', ['user' => current_user()]);
@@ -89,6 +96,50 @@ switch ($route) {
         render('auth_login', compact('error', 'email'));
         break;
 
+    case 'forgot':
+        if (current_user()) {
+            redirect(url('account') . '#password');
+        }
+        $errors = [];
+        $email = '';
+        $sent = false;
+        if (is_post()) {
+            require_post();
+            $email = post_str('email', 190);
+            if (!valid_email($email)) {
+                $errors['email'] = t('validation.email');
+            } else {
+                request_password_reset($email);
+                usleep(random_int(200000, 500000));  // Antwortzeit verrät nicht, ob ein Konto existiert
+                $sent = true;
+            }
+        }
+        render('auth_forgot', compact('errors', 'email', 'sent'));
+        break;
+
+    case 'reset':
+        if (current_user()) {
+            logout_user();   // Link gehört evtl. zu einem anderen Konto
+        }
+        $token = get_str('t', 120);
+        $reset = find_password_reset($token);
+        $errors = [];
+        if ($reset && is_post()) {
+            require_post();
+            $new = (string)($_POST['password'] ?? '');
+            if ($p = password_problem($new)) {
+                $errors['password'] = $p;
+            } elseif ($new !== ($_POST['password2'] ?? '')) {
+                $errors['password2'] = t('auth.password_mismatch');
+            } else {
+                complete_password_reset($reset, $new);
+                flash('success', t('reset.done'));
+                redirect(url('login'));
+            }
+        }
+        render('auth_reset', compact('reset', 'token', 'errors'));
+        break;
+
     case 'logout':
         require_post();
         logout_user();
@@ -121,8 +172,13 @@ switch ($route) {
                     $errors['current_password'] = t('auth.invalid_password');
                 } elseif ($p = password_problem($new)) {
                     $errors['new_password'] = $p;
+                } elseif (password_verify($new, $full['password_hash'])) {
+                    $errors['new_password'] = t('account.password_same');
                 } else {
-                    db_exec('UPDATE users SET password_hash = ? WHERE id = ?', [password_hash($new, PASSWORD_DEFAULT), $user['id']]);
+                    // Andere Sitzungen werden abgemeldet, diese bleibt angemeldet
+                    set_user_password((int)$user['id'], $new, false);
+                    $_SESSION['sv'] = (int)db_one('SELECT session_version FROM users WHERE id = ?', [$user['id']])['session_version'];
+                    session_regenerate_id(true);
                     flash('success', t('auth.password_changed'));
                     redirect(url('account'));
                 }
@@ -584,6 +640,7 @@ switch ($route) {
                     flash('error', t('admin.cannot_delete_self'));
                 } else {
                     $moved = user_open_event_count($uid);
+                    admin_log($user, $target, 'user_deleted', $moved > 0 ? 'events_transferred=' . $moved : '');
                     delete_user_account($uid, (int)$user['id']);
                     flash('success', t('admin.user_deleted', ['name' => $target['name']])
                         . ($moved > 0 ? ' ' . t('admin.events_transferred', ['count' => $moved]) : ''));
@@ -592,8 +649,9 @@ switch ($route) {
                 flash('error', t('error.not_found'));
             } elseif ($uid === (int)$user['id'] && $role !== 'admin') {
                 flash('error', t('admin.cannot_demote_self'));
-            } else {
+            } elseif ($role !== $target['role']) {
                 db_exec('UPDATE users SET role = ? WHERE id = ?', [$role, $uid]);
+                admin_log($user, $target, 'role_changed', $target['role'] . ' → ' . $role);
                 if ($role !== 'user' && $target['role'] === 'user') {
                     send_mail($target['email'], t_lang($target['lang'], 'mail.organizer.subject', ['club' => club_name()]),
                         t_lang($target['lang'], 'mail.organizer.body', ['name' => $target['name'], 'club' => club_name(), 'link' => absolute_url('event/new')]));
@@ -607,6 +665,83 @@ switch ($route) {
             ? db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u ORDER BY CASE u.role WHEN \'admin\' THEN 0 WHEN \'organizer\' THEN 1 ELSE 2 END, u.name')
             : db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u WHERE u.name LIKE ? OR u.email LIKE ? ORDER BY u.name', ['%' . $q . '%', '%' . $q . '%']);
         render('admin_users', compact('users', 'q', 'user'));
+        break;
+
+    case 'admin/user':
+        $user = require_admin();
+        $target = db_one('SELECT * FROM users WHERE id = ?', [(int)get_str('id', 12)]) ?? not_found();
+        $errors = [];
+        $shown = null;
+        if (is_post()) {
+            require_post();
+            $action = post_str('action', 20);
+            $adminFull = db_one('SELECT password_hash FROM users WHERE id = ?', [$user['id']]);
+            // Nach bestätigter Auskunft darf sie 10 Minuten lang ohne erneute Passworteingabe
+            // in anderen Formaten heruntergeladen werden (z. B. PDF aus der Druckansicht).
+            $grantKey = 'extract_grant_' . (int)$target['id'];
+            $granted = $action === 'extract' && post_str('grant', 10) === '1' && ($_SESSION[$grantKey] ?? 0) > time() - 600;
+            if (!$granted && !password_verify((string)($_POST['admin_password'] ?? ''), $adminFull['password_hash'])) {
+                $errors[$action . '_admin_password'] = t('auth.invalid_password');
+            } elseif ($action === 'password') {
+                $manual = (string)($_POST['new_password'] ?? '');
+                if ((int)$target['id'] === (int)$user['id']) {
+                    $errors['password_admin_password'] = t('admin.password_self');
+                } elseif ($manual !== '' && ($p = password_problem($manual))) {
+                    $errors['new_password'] = $p;
+                } else {
+                    $new = $manual !== '' ? $manual : generate_password();
+                    set_user_password((int)$target['id'], $new, true);
+                    $mailed = false;
+                    if (!empty($_POST['send_mail'])) {
+                        $mailed = send_mail($target['email'], t_lang($target['lang'], 'mail.password_reset.subject'),
+                            t_lang($target['lang'], 'mail.password_reset.body', ['name' => $target['name'], 'password' => $new, 'link' => absolute_url('login')]));
+                    }
+                    admin_log($user, $target, 'password_reset', $mailed ? 'mail' : '');
+                    // Passwort nur in dieser Antwort anzeigen (nicht in URL, Session oder Protokoll)
+                    $shown = ['password' => $new, 'mailed' => $mailed];
+                }
+            } elseif ($action === 'extract') {
+                $format = post_str('format', 5);
+                $format = in_array($format, ['html', 'pdf', 'json'], true) ? $format : 'html';
+                $lang = post_str('lang', 5);
+                $lang = isset(SUPPORTED_LANGS[$lang]) ? $lang : $target['lang'];
+                // Die Person wird benachrichtigt, sobald ein Admin ihre Daten einsieht
+                // (nicht erneut beim Herunterladen derselben Auskunft in einem anderen Format).
+                $notified = null;
+                if (!$granted) {
+                    $notified = notify_data_extract($user, $target);
+                    $_SESSION[$grantKey] = time();
+                }
+                // Zuerst protokollieren, damit die Auskunft ihre eigene Erstellung enthält
+                admin_log($user, $target, 'data_extract', $format . ($notified !== null ? ', notified=' . $notified : ''));
+                $extract = user_data_extract((int)$target['id']);
+                if ($format === 'json') {
+                    header('Content-Type: application/json; charset=utf-8');
+                    header('Content-Disposition: attachment; filename="' . extract_filename($target, 'json') . '"');
+                    echo json_encode($extract, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                    exit;
+                }
+                if ($format === 'pdf') {
+                    $pdf = user_extract_pdf($extract, $lang);
+                    header('Content-Type: application/pdf');
+                    header('Content-Disposition: attachment; filename="' . extract_filename($target, 'pdf') . '"');
+                    header('Content-Length: ' . strlen($pdf));
+                    echo $pdf;
+                    exit;
+                }
+                render('admin_extract', ['x' => $extract, 'lang' => $lang, 'target' => $target, 'notified' => $notified]);
+                break;
+            }
+        }
+        $stats = [
+            'events' => (int)db_one('SELECT COUNT(*) c FROM events WHERE owner_id = ?', [$target['id']])['c'],
+            'open_events' => user_open_event_count((int)$target['id']),
+            'registrations' => (int)db_one('SELECT COUNT(*) c FROM registrations WHERE user_id = ?', [$target['id']])['c'],
+            'teams' => (int)db_one('SELECT COUNT(*) c FROM event_team WHERE user_id = ?', [$target['id']])['c'],
+            'profile' => (bool)db_one('SELECT 1 FROM profiles WHERE user_id = ?', [$target['id']]),
+        ];
+        $log = admin_log_for_user((int)$target['id'], 20);
+        render('admin_user', compact('user', 'target', 'errors', 'shown', 'stats', 'log'));
         break;
 
     // ------------------------------------------------------------------ DEV

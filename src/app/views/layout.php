@@ -12,11 +12,11 @@ $langs = enabled_langs();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title><?= h(($title ?? '') !== '' ? $title . ' · ' : '') ?><?= h($club) ?></title>
-<link rel="stylesheet" href="assets/style.css?v=5">
+<link rel="stylesheet" href="assets/style.css?v=8">
 <link rel="stylesheet" href="<?= h(url('theme.css', ['v' => substr(md5((string)setting('primary_color')), 0, 8)])) ?>">
 <link rel="icon" href="<?= h(logo_url()) ?>">
 </head>
-<body>
+<body data-confirm-title="<?= h(t('common.confirm_title')) ?>" data-confirm-cancel="<?= h(t('common.cancel')) ?>">
 <header class="topbar">
   <div class="wrap topbar-inner">
     <a class="brand" href="<?= h(url()) ?>"><img src="<?= h(logo_url()) ?>" alt=""> <span><?= h($club) ?></span></a>
@@ -55,6 +55,6 @@ $langs = enabled_langs();
     <a href="<?= h(url('legal')) ?>#privacy"><?= h(t('legal.privacy')) ?></a>
   </span>
 </footer>
-<script src="assets/app.js?v=1"></script>
+<script src="assets/app.js?v=3"></script>
 </body>
 </html>

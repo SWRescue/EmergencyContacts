@@ -13,8 +13,9 @@
   </form>
 </section>
 
-<section class="card">
+<section class="card<?= (int)$user['must_change_password'] === 1 ? ' highlight-card' : '' ?>" id="password">
   <h2><?= h(t('account.change_password')) ?></h2>
+  <?php if ((int)$user['must_change_password'] === 1): ?><p class="warn"><?= h(t('account.must_change_password')) ?></p><?php endif; ?>
   <form method="post" action="<?= h(url('account')) ?>" class="narrow-form">
     <?= csrf_field() ?>
     <input type="hidden" name="action" value="password">

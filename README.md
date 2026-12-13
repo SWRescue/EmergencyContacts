@@ -9,6 +9,7 @@ Webanwendung, mit der Teilnehmende eines Events bzw. Vereinsmitglieder bei der A
 - **Vollständigkeitsübersicht**: Das Team sieht pro Person nur, ob ein Notfallkontakt erfasst ist, über welche Wege (Telefon/E-Mail) dieser erreichbar ist und ob medizinische Angaben gemacht wurden (angegeben / keine relevanten / nicht ausgefüllt) – nicht die Inhalte.
 - **Notfallzugriff**: Einzelperson oder Notfallliste aller Teilnehmenden, mit Pflicht-Begründung und Bestätigung. Jeder Zugriff wird protokolliert (für Team und Teilnehmende sichtbar) und an die von der Person angegebene Benachrichtigungsadresse gemeldet.
 - **Aufbewahrung**: Nach Ablauf der Zugriffsfrist erlischt der Team-Zugriff; anonyme Anmeldungen (inkl. Protokolleinträge) werden gelöscht. Anmeldungen mit Konto bleiben im Konto. Die Bereinigung läuft stündlich bei Aufrufen und kann zusätzlich per `php cli/cleanup.php` geplant werden.
+- **Passwort vergessen**: Auf der Anmeldeseite fordern Benutzer einen einmaligen Link per E-Mail an (60 Minuten gültig, höchstens 3 pro Stunde, gespeichert nur als Hash). Die Antwort verrät nicht, ob ein Konto existiert. Nach dem Ändern werden alle Sitzungen abgemeldet, und die Person erhält eine Bestätigung.
 - **Sicherheit**: Personendaten AES-256-GCM-verschlüsselt in der DB, Passwörter mit `password_hash`, CSRF-Schutz, restriktive CSP, `data/` und `app/` über `web.config`/`.htaccess` gesperrt.
 
 ## Für den Verein personalisieren
@@ -26,7 +27,13 @@ In `config.php` bleibt nur, was der Server vor dem Start braucht: Betriebsmodus 
 
 Der Vereinsname erscheint auch als Absender und in der Signatur der E-Mails. Notfall- und Lösch-Elemente bleiben unabhängig von der Vereinsfarbe rot.
 
-**Rollen:** *Mitglied* (eigene Anmeldungen), *Organisator:in* (darf Events anlegen), *Admin* (zusätzlich Einstellungen und Rollen). Jede Person kann ein Konto erstellen; Organisator:innen werden unter **Benutzer & Rollen** freigegeben. Dort können Admins auch Konten löschen: Anmeldungen an laufenden Events bleiben dabei anonym bis zum Ablauf der Zugriffsfrist bestehen, offene Events der Person gehen an den löschenden Admin über. Das erste Konto einer neuen Installation wird automatisch Admin. Rollen lassen sich auch auf dem Server setzen:
+**Rollen:** *Mitglied* (eigene Anmeldungen), *Organisator:in* (darf Events anlegen), *Admin* (zusätzlich Einstellungen und Rollen). Jede Person kann ein Konto erstellen; Organisator:innen werden unter **Benutzer & Rollen** freigegeben. Ein Klick auf den Namen öffnet die Detailseite eines Kontos. Dort können Admins:
+
+- **Passwort neu setzen** (erzeugt oder selbst gewählt, optional per E-Mail): Die Person wird auf allen Geräten abgemeldet und muss das Passwort bei der nächsten Anmeldung ändern.
+- **Datenschutzauskunft** nach Art. 25 DSG erstellen, als Druckansicht, als PDF-Download (ohne externe Bibliothek erzeugt) oder als JSON, in der Sprache der Person: Kontodaten, Profil, Anmeldungen mit Notfall- und Gesundheitsangaben, Zugriffsprotokolle, Team-Mitgliedschaften, Admin-Aktionen sowie Zweck, Empfänger und Aufbewahrung. Weil der Admin dabei alle Angaben sieht, wird das wie ein Notfallzugriff behandelt: Die Person erhält eine E-Mail (an Konto-Adresse und gewählte Benachrichtigungsadressen), und der Zugriff erscheint im Protokoll ihrer Anmeldungen.
+- **Konto löschen**: Anmeldungen an laufenden Events bleiben anonym bis zum Ablauf der Zugriffsfrist bestehen, offene Events der Person gehen an den löschenden Admin über.
+
+Passwort setzen und Auskunft erstellen verlangen das eigene Admin-Passwort. Alle Admin-Aktionen (auch Rollenänderungen und Löschungen) werden im Admin-Protokoll festgehalten. Das erste Konto einer neuen Installation wird automatisch Admin. Rollen lassen sich auch auf dem Server setzen:
 
 ```bash
 php cli/users.php list
@@ -34,6 +41,10 @@ php cli/users.php list
 
 ```bash
 php cli/users.php role vorstand@example.ch admin
+```
+
+```bash
+php cli/users.php password vorstand@example.ch
 ```
 
 ## Struktur
