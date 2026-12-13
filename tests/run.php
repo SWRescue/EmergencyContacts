@@ -263,6 +263,27 @@ $allDe = array_map(fn($f) => json_decode((string)file_get_contents($f), true), g
 $deMail = array_values(array_filter($allDe, fn($mm) => $mm['to'] === 'teil@example.ch' && str_contains($mm['subject'], 'Passwort zurücksetzen')));
 check('Abgelaufener Link ungültig', count($deMail) === 1 && find_password_reset($tokenFrom($deMail[0])) === null);
 
+echo "Vorlagen Impressum und Datenschutz\n";
+setting_set('contact_email', 'info@verein.example');
+setting_set('website', '');
+foreach (array_keys(SUPPORTED_LANGS) as $l) {
+    $imp = imprint_template($l);
+    $pri = privacy_template($l);
+    check("Vorlagen $l: Werte eingesetzt, keine {Variablen} übrig",
+        str_contains($imp, club_name()) && str_contains($imp, 'info@verein.example') && str_contains($pri, 'info@verein.example')
+        && str_contains($pri, (string)(int)setting('default_retention_days')) && !preg_match('/\{[a-z]+\}/', $imp . $pri));
+    check("Vorlagen $l: Platzhalter vorhanden, fehlende Website als Platzhalter",
+        count(legal_placeholders($imp)) >= 4 && count(legal_placeholders($pri)) >= 6 && count(legal_placeholders($imp . "\n" . strtr($imp, ['info@verein.example' => '']))) > 0
+        && preg_match('/\[(Website|website|site web|sito web)\]/u', $imp) === 1);
+    check("Vorlagen $l: passen in die Felder", mb_strlen($imp) <= 5000 && mb_strlen($pri) <= 20000);
+}
+check('Platzhalter-Erkennung', legal_placeholders("A [x y] B [x y] C [PLZ und Ort]\n[\n]") === ['[x y]', '[PLZ und Ort]'] && legal_placeholders('ohne') === []);
+check('Deutsche Vorlage nennt Gesundheitsdaten, Cookies, EDÖB, Art. 25', (function () {
+    $p = privacy_template('de');
+    return str_contains($p, 'Gesundheitsdaten') && str_contains($p, 'Cookie') && str_contains($p, 'EDÖB') && str_contains($p, 'Art. 25 DSG');
+})());
+setting_set('contact_email', '');
+
 echo "Vereinseinstellungen\n";
 check('Standardname ohne Einstellung', club_name() === config('app_name'));
 setting_set('club_name', 'SLRG Testsektion');
