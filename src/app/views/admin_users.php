@@ -16,7 +16,7 @@
     <?php foreach ($users as $u): ?>
       <tr>
         <td><a href="<?= h(url('admin/user', ['id' => $u['id']])) ?>"><?= h($u['name']) ?></a></td>
-        <td><?= h($u['email']) ?></td>
+        <td><?= h($u['email']) ?><?php if (!$u['email_verified_at']): ?> <span class="badge badge-warn"><?= h(t('admin.unverified')) ?></span><?php endif; ?></td>
         <td><?= (int)$u['events'] ?></td>
         <td>
           <form method="post" action="<?= h(url('admin/users', ['q' => $q])) ?>" class="copy-row">

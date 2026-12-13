@@ -27,6 +27,23 @@ $r = Get-Page $org 'index.php?r=lang&l=de'
 Check 'Startseite erreichbar' ($r.StatusCode -eq 200 -and $r.Content -match 'class="brand"')
 $r = Get-Page $org 'index.php?r=register'
 $r = Post-Page $org 'index.php?r=register' @{ _csrf = (Csrf $r.Content); name = 'Olga Orga'; email = $orgMail; password = 'sehrgeheim123'; password2 = 'sehrgeheim123' }
+if ($AdminEmail) {
+    # Neue Konten werden erst über den Link per E-Mail aktiv. Der Postausgang ist nur für Admins sichtbar
+    # (Versandart „ablegen“, Adresse der Website muss eingestellt sein).
+    Check 'Registrierung verlangt Bestätigung' ($r.Content -match 'Bitte E-Mail prüfen')
+    $adm = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+    $r = Get-Page $adm 'index.php?r=login'
+    $r = Post-Page $adm 'index.php?r=login' @{ _csrf = (Csrf $r.Content); email = $AdminEmail; password = $AdminPassword }
+    $r = Get-Page $adm 'index.php?r=dev/mail'
+    $m = [regex]::Match($r.Content, [regex]::Escape($orgMail) + '[\s\S]*?r=verify&(?:amp;)?t=([A-Za-z0-9_-]+)')
+    Check 'Bestätigungslink im Postausgang' $m.Success
+    $r = Get-Page $org "index.php?r=verify&t=$($m.Groups[1].Value)"
+    $code = try { (Get-Page $org 'index.php?r=dev/mail').StatusCode } catch { [int]$_.Exception.Response.StatusCode }
+    Check 'Postausgang nur für Admins' ($code -eq 404)
+    $r = Get-Page $org 'index.php?r=dashboard'
+} else {
+    $adm = $org   # erstes Konto ist sofort aktiv und Admin
+}
 Check 'Konto erstellt' ($r.Content -match 'Hallo Olga Orga')
 
 # Vereinsauftritt
@@ -43,9 +60,6 @@ if ($AdminEmail) {
     Check 'Mitglied hat keinen Admin-Zugang' ($code -eq 403)
 
     # Admin schaltet frei
-    $adm = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-    $r = Get-Page $adm 'index.php?r=login'
-    $r = Post-Page $adm 'index.php?r=login' @{ _csrf = (Csrf $r.Content); email = $AdminEmail; password = $AdminPassword }
     $r = Get-Page $adm 'index.php?r=admin'
     Check 'Admin-Einstellungen erreichbar' ($r.Content -match 'name="club_name"')
     $r = Get-Page $adm "index.php?r=admin/users&q=$orgMail"
@@ -100,8 +114,8 @@ Check 'Notfalldaten angezeigt' ($r.Content -match 'Penicillin' -and $r.Content -
 $r = Get-Page $anon $editPath
 Check 'Teilnehmende sieht Zugriff im Protokoll' ($r.Content -match 'Smoketest Notfall' -and $r.Content -match 'Olga Orga')
 
-# DEV-Postausgang
-$r = Get-Page $org 'index.php?r=dev/mail'
+# Postausgang (nur Admins)
+$r = Get-Page $adm 'index.php?r=dev/mail'
 Check 'Benachrichtigung im Postausgang' ($r.Content -match "anna$id@example.ch" -and $r.Content -match 'Notfallzugriff auf deine Angaben')
 
 # Fremde haben keinen Zugriff

@@ -1,9 +1,10 @@
 ﻿# Deployment auf den lokalen IIS (als Administrator ausführen)
 #   powershell -ExecutionPolicy Bypass -File .\deploy.ps1
 #   powershell -ExecutionPolicy Bypass -File .\deploy.ps1 -Target C:\inetpub\emergencycontacts -Env prod
+#   Neue Testinstallation ohne HTTPS-Zwang: zusätzlich -Env dev
 param(
     [string]$Target = 'C:\inetpub\emergencycontactsdev',
-    [ValidateSet('dev', 'prod')][string]$Env = 'dev',
+    [ValidateSet('dev', 'prod')][string]$Env = 'prod',   # gilt nur für eine neu angelegte config.php
     [string]$LogFile = ''
 )
 

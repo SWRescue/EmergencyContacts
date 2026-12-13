@@ -40,8 +40,11 @@ $langs = enabled_langs();
     </nav>
   </div>
 </header>
-<?php if (config('env') === 'dev'): ?><div class="devbar">DEV<?php if (mail_transport() === 'file' && $u): ?> · <a href="<?= h(url('dev/mail')) ?>"><?= h(t('dev.outbox')) ?></a><?php endif; ?></div><?php endif; ?>
+<?php if (config('env') === 'dev'): ?><div class="devbar">DEV<?php if (mail_transport() === 'file' && is_admin($u)): ?> · <a href="<?= h(url('dev/mail')) ?>"><?= h(t('dev.outbox')) ?></a><?php endif; ?></div><?php endif; ?>
 <main class="wrap">
+  <?php if (is_admin($u)): foreach (admin_warnings() as $w): ?>
+    <div class="flash flash-warn" role="alert"><?= h($w['text']) ?><?php if (isset($w['link'])): ?> <a href="<?= h($w['link']) ?>"><?= h(t('admin.warning_fix')) ?></a><?php endif; ?></div>
+  <?php endforeach; endif; ?>
   <?php foreach (take_flashes() as $f): ?>
     <div class="flash flash-<?= h($f['type']) ?>" role="status"><?= h($f['message']) ?></div>
   <?php endforeach; ?>

@@ -74,6 +74,21 @@ function valid_hostname(string $h): bool
     return (bool)preg_match('/^[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9\-]*[A-Za-z0-9])?)*$/', $h) && strlen($h) <= 253;
 }
 
+/** Hinweise für Admins zu sicherheitsrelevanten Einstellungen (oben auf jeder Seite angezeigt). */
+function admin_warnings(): array
+{
+    $w = [];
+    if (base_url() === '') {
+        $w[] = ['text' => t('admin.warning_base_url'), 'link' => url('admin') . '#base_url'];
+    }
+    // Schlüssel in data/secret.key liegt neben der DB: ein Backup von data/ enthält dann alles zum Entschlüsseln
+    $key = config('secret_key');
+    if (config('env') === 'prod' && (!is_string($key) || $key === '')) {
+        $w[] = ['text' => t('admin.warning_secret_key')];
+    }
+    return $w;
+}
+
 function settings_all(): array
 {
     if (!isset($GLOBALS['settings_cache'])) {
