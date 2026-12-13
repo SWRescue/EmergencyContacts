@@ -28,17 +28,104 @@ function url(string $route = '', array $params = []): string
     return 'index.php' . ($q ? '?' . http_build_query($q) : '');
 }
 
-/** Absolute URL für E-Mails. */
+function is_https(): bool
+{
+    return !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+}
+
+/** Eingestellte Adresse der Website (leer = nicht eingestellt). */
+function base_url(): string
+{
+    return function_exists('setting') ? rtrim((string)setting('base_url', ''), '/') : '';
+}
+
+/** Aus der aktuellen Anfrage ermittelte Adresse (nur zur Anzeige, nie für E-Mails: Host-Header ist fälschbar). */
+function detected_base_url(): string
+{
+    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+    $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+    return (is_https() ? 'https' : 'http') . '://' . $host . $dir;
+}
+
+/** Absolute URL zur Anzeige auf der Seite (z. B. Anmeldelink zum Kopieren). */
 function absolute_url(string $route = '', array $params = []): string
 {
-    $base = function_exists('setting') ? (string)setting('base_url', '') : '';
-    if ($base === '') {
-        $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
-        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-        $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
-        $base = ($https ? 'https' : 'http') . '://' . $host . $dir;
+    return (base_url() ?: detected_base_url()) . '/' . url($route, $params);
+}
+
+/** Platzhalter für Links in E-Mails, solange keine Adresse eingestellt ist; send_mail() verschickt solche Mails nicht. */
+const MAIL_LINK_MISSING = 'https://adresse-der-website-fehlt.invalid';
+
+/**
+ * Absolute URL für E-Mails. Verwendet nur die eingestellte Adresse der Website, nie den
+ * Host der Anfrage – sonst könnte ein gefälschter Host-Header Reset-Links umleiten.
+ */
+function mail_url(string $route = '', array $params = []): string
+{
+    return (base_url() ?: MAIL_LINK_MISSING) . '/' . url($route, $params);
+}
+
+/**
+ * Weiterleitungsziel innerhalb der App? Erlaubt sind index.php… und Pfade ab /,
+ * aber keine Ziele, die der Browser als fremden Host liest (//host, /\host).
+ */
+function safe_redirect_target(?string $target, string $fallback): string
+{
+    if (!is_string($target) || $target === '' || preg_match('/[\x00-\x1f\\\\]/', $target)) {
+        return $fallback;
     }
-    return rtrim($base, '/') . '/' . url($route, $params);
+    if (str_starts_with($target, 'index.php') || (str_starts_with($target, '/') && !str_starts_with($target, '//'))) {
+        return $target;
+    }
+    return $fallback;
+}
+
+/** IP-Adresse der Anfrage (ohne Proxy-Header, die der Client fälschen könnte). */
+function client_ip(): string
+{
+    return (string)($_SERVER['REMOTE_ADDR'] ?? 'cli');
+}
+
+/**
+ * Antwortzeit vereinheitlichen: wartet, bis seit $start mindestens $seconds (plus etwas Zufall)
+ * vergangen sind. So verrät die Dauer nicht, ob z. B. eine E-Mail verschickt wurde.
+ * Die Session wird vorher freigegeben, damit andere Tabs nicht blockiert werden.
+ */
+function pad_response_time(float $start, float $seconds): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_write_close();
+    }
+    $target = $start + $seconds + random_int(0, 300) / 1000;
+    $wait = $target - microtime(true);
+    if ($wait > 0) {
+        usleep((int)($wait * 1e6));
+    }
+}
+
+/**
+ * Aufruf über http:// auf https:// umleiten. Ziel-Host ist die eingestellte Adresse der Website;
+ * nur wenn keine eingestellt ist, der Host der Anfrage (betrifft dann nur den eigenen Browser).
+ */
+function redirect_to_https(): never
+{
+    $host = $_SERVER['HTTP_HOST'] ?? '';
+    try {
+        $configured = base_url() ?: (string)config('base_url', '');
+    } catch (Throwable) {
+        $configured = (string)config('base_url', '');   // DB noch nicht eingerichtet
+    }
+    if (preg_match('#^https://([^/]+)#i', $configured, $m)) {
+        $host = $m[1];
+    } else {
+        $host = preg_replace('/:\d+$/', '', $host);   // HTTP-Port gilt nicht für HTTPS
+    }
+    if (!preg_match('/^[A-Za-z0-9.\-]+(:\d{1,5})?$/', $host)) {
+        http_response_code(400);
+        exit('HTTPS required');
+    }
+    header('Location: https://' . $host . ($_SERVER['REQUEST_URI'] ?? '/'), true, 301);
+    exit;
 }
 
 function redirect(string $location): never

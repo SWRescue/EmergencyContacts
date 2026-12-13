@@ -151,6 +151,20 @@ function db_migrate(): void
             )',
             'CREATE INDEX idx_pw_reset_user ON password_resets(user_id)',
         ],
+        5 => [
+            // Drosselung (Login-Fehlversuche, Anmeldungen, Registrierungen …): ein Eintrag pro Ereignis
+            'CREATE TABLE throttle (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bucket TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )',
+            'CREATE INDEX idx_throttle_bucket ON throttle(bucket, created_at)',
+            // Bestätigung der E-Mail-Adresse bei der Registrierung; bestehende Konten gelten als bestätigt
+            'ALTER TABLE users ADD COLUMN email_verified_at TEXT',
+            'UPDATE users SET email_verified_at = created_at',
+            'ALTER TABLE users ADD COLUMN verify_token_hash TEXT',
+            'ALTER TABLE users ADD COLUMN verify_expires_at TEXT',
+        ],
     ];
 
     foreach ($migrations as $v => $statements) {

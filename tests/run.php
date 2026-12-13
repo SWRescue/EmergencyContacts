@@ -90,8 +90,19 @@ $acc = registration_save($event, $p, $member);
 check('Daten in DB verschlüsselt', !str_contains($anon['data_enc'], 'Penicillin'));
 check('Flags gespeichert', (int)$anon['has_contact'] === 1 && $anon['medical_status'] === 'provided');
 
-$_SERVER['HTTP_HOST'] = 'localhost';
+echo "Links in E-Mails (Host-Header)\n";
+$_SERVER['HTTP_HOST'] = 'evil.example';
 $_SERVER['SCRIPT_NAME'] = '/index.php';
+check('Ohne Adresse der Website: Platzhalter statt Host der Anfrage', !str_contains(mail_url('reset', ['t' => 'x']), 'evil.example') && str_starts_with(mail_url('reset'), MAIL_LINK_MISSING));
+$n0 = count(glob($tmp . '/mail/*.json'));
+check('Mail mit Link ohne Adresse wird nicht verschickt', !send_mail('anna@example.ch', 'x', 'Link: ' . mail_url('reset', ['t' => 'x'])) && str_contains(mail_last_error(), 'Adresse') && count(glob($tmp . '/mail/*.json')) === $n0);
+check('Mail ohne Link geht trotzdem', send_mail('anna@example.ch', 'x', 'ohne Link'));
+check('Admin-Hinweis ohne Adresse', count(admin_warnings()) === 1 && admin_warnings()[0]['link'] === 'index.php?r=admin#base_url');
+check('Anzeige auf der Seite nutzt erkannte Adresse', absolute_url('reg') === 'http://evil.example/index.php?r=reg');
+setting_set('base_url', 'https://notfall.example.ch');
+check('Mit Adresse: Links nur auf eingestellte Adresse', mail_url('reset', ['t' => 'x']) === 'https://notfall.example.ch/index.php?r=reset&t=x' && admin_warnings() === []);
+check('Anzeige bevorzugt eingestellte Adresse', absolute_url('reg') === 'https://notfall.example.ch/index.php?r=reg');
+$_SERVER['HTTP_HOST'] = 'localhost';
 $mailsBefore = count(glob($tmp . '/mail/*.json'));
 $data = emergency_access($event, $anon, db_one('SELECT * FROM users WHERE id = ?', [$owner]), 'Sturz bei Posten 3');
 check('Notfalldaten entschlüsselt', $data['allergies'] === 'Penicillin');
@@ -99,8 +110,9 @@ $log = access_log_for_registration((int)$anon['id']);
 check('Zugriff protokolliert', count($log) === 1 && $log[0]['reason'] === 'Sturz bei Posten 3');
 $mails = glob($tmp . '/mail/*.json');
 check('Benachrichtigung erzeugt', count($mails) === $mailsBefore + 1);
-$mail = json_decode((string)file_get_contents(end($mails)), true);
-check('Benachrichtigung an notify_email', $mail['to'] === 'anna@example.ch' && str_contains($mail['body'], 'Sturz bei Posten 3'));
+// Mails derselben Sekunde haben keine feste Reihenfolge: die Benachrichtigung über den Inhalt suchen
+$notices = array_values(array_filter(array_map(fn($f) => json_decode((string)file_get_contents($f), true), $mails), fn($mm) => str_contains($mm['body'], 'Sturz bei Posten 3')));
+check('Benachrichtigung an notify_email', count($notices) === 1 && $notices[0]['to'] === 'anna@example.ch');
 emergency_access($event, $acc, db_one('SELECT * FROM users WHERE id = ?', [$owner]), 'Test Sprache');
 $subjects = array_map(fn($f) => json_decode((string)file_get_contents($f), true)['subject'], glob($tmp . '/mail/*.json'));
 check('Benachrichtigung in Sprache des Kontos (fr)', count(array_filter($subjects, fn($s) => str_starts_with($s, 'Accès d’urgence'))) === 1);
@@ -348,6 +360,91 @@ setting_set('base_url', 'https://notfall.example.ch/');
 check('Basis-Adresse für Links', absolute_url('event', ['id' => 5]) === 'https://notfall.example.ch/index.php?r=event&id=5');
 check('Adressprüfung', valid_base_url('https://notfall.example.ch') && valid_base_url('http://localhost:8081/ec') && !valid_base_url('javascript:alert(1)') && !valid_base_url('https://x.ch/"><b>'));
 check('Hostprüfung', valid_hostname('smtp.example.ch') && valid_hostname('127.0.0.1') && !valid_hostname('smtp example') && !valid_hostname('-x.ch'));
+
+echo "Weiterleitungen\n";
+check('Erlaubte Ziele', safe_redirect_target('index.php?r=event&id=1', 'x') === 'index.php?r=event&id=1' && safe_redirect_target('/ec/index.php?r=mine', 'x') === '/ec/index.php?r=mine');
+check('Fremde Hosts abgelehnt', safe_redirect_target('//evil.example/', 'x') === 'x' && safe_redirect_target('/\\evil.example', 'x') === 'x'
+    && safe_redirect_target('https://evil.example', 'x') === 'x' && safe_redirect_target("/ok\r\nSet-Cookie: a=b", 'x') === 'x' && safe_redirect_target(null, 'x') === 'x');
+
+echo "Login-Drosselung\n";
+$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+for ($i = 0; $i < LOGIN_MAX_PER_ACCOUNT - 1; $i++) { login_failed('opfer@example.ch'); }
+check('Unter dem Limit nicht gesperrt', login_blocked_for('opfer@example.ch') === 0);
+login_failed('OPFER@example.ch');
+check('Konto nach 10 Fehlversuchen gesperrt (Gross/Klein egal)', login_blocked_for('opfer@example.ch') > 0 && login_blocked_for('opfer@example.ch') <= LOGIN_WINDOW);
+check('Anderes Konto von derselben IP noch offen', login_blocked_for('andere@example.ch') === 0);
+check('E-Mail nur als Hash gespeichert', !db_one("SELECT 1 FROM throttle WHERE bucket LIKE '%opfer%'"));
+for ($i = 0; $i < LOGIN_MAX_PER_IP - LOGIN_MAX_PER_ACCOUNT; $i++) { login_failed('x' . $i . '@example.ch'); }
+check('IP nach 30 Fehlversuchen gesperrt', login_blocked_for('neu@example.ch') > 0);
+$_SERVER['REMOTE_ADDR'] = '198.51.100.9';
+check('Andere IP, anderes Konto offen', login_blocked_for('neu@example.ch') === 0);
+check('Andere IP, gesperrtes Konto bleibt gesperrt', login_blocked_for('opfer@example.ch') > 0);
+login_succeeded('opfer@example.ch');
+check('Erfolgreiches Login hebt Kontosperre auf', login_blocked_for('opfer@example.ch') === 0);
+db_exec('UPDATE throttle SET created_at = created_at - ?', [LOGIN_WINDOW + 1]);
+$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+check('Sperre läuft nach 15 Minuten ab', login_blocked_for('neu@example.ch') === 0);
+db_exec('UPDATE throttle SET created_at = created_at - 86400');
+throttle_cleanup();
+check('Alte Einträge werden entfernt', (int)db_one('SELECT COUNT(*) c FROM throttle')['c'] === 0);
+
+echo "Registrierung mit Bestätigung\n";
+$mailsTo = fn(string $to) => array_values(array_filter(array_map(fn($f) => json_decode((string)file_get_contents($f), true), glob($tmp . '/mail/*.json')), fn($mm) => $mm['to'] === $to));
+check('Neue Adresse: kein sofortiges Konto', register_account('neu@example.ch', 'Nora Neu', 'NeuesKonto123', 'de') === null);
+$nu = find_user_by_email('neu@example.ch');
+check('Konto unbestätigt, Rolle user', $nu && !is_verified($nu) && $nu['role'] === 'user' && $nu['verify_token_hash'] !== null);
+$vm = $mailsTo('neu@example.ch');
+$vtok = count($vm) === 1 && preg_match('/[?&]t=([A-Za-z0-9_-]+)/', $vm[0]['body'], $mm) ? $mm[1] : '';
+check('Bestätigungsmail mit Link auf eingestellte Adresse', $vtok !== '' && str_contains($vm[0]['body'], 'https://notfall.example.ch/index.php?r=verify'));
+check('Nur Hash des Tokens gespeichert', $nu['verify_token_hash'] === hash('sha256', $vtok));
+check('Login vor Bestätigung: Passwort ok, aber unbestätigt', ($lu = attempt_login('neu@example.ch', 'NeuesKonto123')) !== null && !is_verified($lu));
+check('Ungültiger Token abgelehnt', verify_email('x') === null && verify_email(str_repeat('a', 43)) === null);
+$vu = verify_email($vtok);
+check('Bestätigung aktiviert das Konto', $vu !== null && is_verified($vu) && $vu['verify_token_hash'] === null);
+check('Link nur einmal verwendbar', verify_email($vtok) === null);
+$hashBefore = find_user_by_email('neu@example.ch')['password_hash'];
+check('Bestätigte Adresse: gleiche Antwort', register_account('NEU@example.ch', 'Angreifer', 'Uebernahme123', 'de') === null);
+$nu2 = find_user_by_email('neu@example.ch');
+check('Bestätigtes Konto bleibt unverändert', $nu2['password_hash'] === $hashBefore && $nu2['name'] === 'Nora Neu');
+$hm = $mailsTo('neu@example.ch');
+check('Hinweismail statt Bestätigung', count($hm) === 2 && count(array_filter($hm, fn($mm) => str_contains($mm['subject'], 'bereits ein Konto') && str_contains($mm['body'], 'r=forgot'))) === 1);
+register_account('offen@example.ch', 'Otto Offen', 'ErsterVersuch1', 'de');
+register_account('offen@example.ch', 'Otto Offen', 'ZweiterVersuch2', 'de');
+check('Unbestätigtes Konto: neue Angaben gelten', attempt_login('offen@example.ch', 'ZweiterVersuch2') !== null && attempt_login('offen@example.ch', 'ErsterVersuch1') === null);
+register_account('offen@example.ch', 'Otto Offen', 'DritterVersuch3', 'de');
+register_account('offen@example.ch', 'Otto Offen', 'VierterVersuch4', 'de');
+check('Höchstens 3 Konto-Mails pro Stunde und Adresse', count($mailsTo('offen@example.ch')) === 3);
+$otto = find_user_by_email('offen@example.ch');
+db_exec('INSERT INTO password_resets (user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)', [$otto['id'], hash('sha256', 'otto-reset-token-1234567890'), now(), date('Y-m-d H:i:s', time() + 600)]);
+complete_password_reset(find_password_reset('otto-reset-token-1234567890'), 'PerResetGesetzt1');
+check('Passwort-Reset bestätigt die Adresse', is_verified(find_user_by_email('offen@example.ch')));
+register_account('alt@example.ch', 'Alt Unbestätigt', 'AltesKonto123', 'de');
+db_exec("UPDATE users SET created_at = ? WHERE email = 'alt@example.ch'", [date('Y-m-d H:i:s', time() - 8 * 86400)]);
+check('Alte unbestätigte Konten werden gelöscht', delete_stale_unverified_users() === 1 && !find_user_by_email('alt@example.ch') && find_user_by_email('neu@example.ch'));
+check('Erstes Konto wird sofort aktiv (Admin)', (function () {
+    db()->beginTransaction();
+    db_exec("UPDATE users SET role = 'user'");
+    $id = register_account('erster@example.ch', 'Erste Admin', 'ErsterAdmin123', 'de');
+    $u = $id ? db_one('SELECT * FROM users WHERE id = ?', [$id]) : null;
+    db()->rollBack();
+    return $u && $u['role'] === 'admin' && is_verified($u);
+})());
+
+echo "Sitzung\n";
+$_SESSION = ['user_id' => 1, 'login_at' => time() - 600, 'last_seen' => time() - 60];
+check('Aktive Sitzung bleibt', !enforce_session_timeouts() && $_SESSION['user_id'] === 1 && $_SESSION['last_seen'] >= time() - 1);
+$_SESSION = ['user_id' => 1, 'login_at' => time() - 600, 'last_seen' => time() - SESSION_IDLE_SECONDS - 1, 'lang' => 'fr'];
+check('Nach 2 Std. Inaktivität abgemeldet', enforce_session_timeouts() && !isset($_SESSION['user_id']) && $_SESSION['lang'] === 'fr');
+$_SESSION = ['user_id' => 1, 'login_at' => time() - SESSION_MAX_SECONDS - 1, 'last_seen' => time()];
+check('Nach 12 Std. abgemeldet, auch wenn aktiv', enforce_session_timeouts() && !isset($_SESSION['user_id']));
+$_SESSION = [];
+check('Ohne Anmeldung nichts zu tun', !enforce_session_timeouts());
+
+echo "Antwortzeit\n";
+$t0 = microtime(true);
+pad_response_time($t0, 0.2);
+$dt = microtime(true) - $t0;
+check('Feste Mindestdauer', $dt >= 0.2 && $dt < 0.8);
 
 // Aufräumen
 db_exec('PRAGMA wal_checkpoint(TRUNCATE)');

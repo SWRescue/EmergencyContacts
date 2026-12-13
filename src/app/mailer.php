@@ -21,6 +21,12 @@ function send_mail(string $to, string $subject, string $body): bool
         $GLOBALS['mail_last_error'] = 'Ungültige Empfängeradresse';
         return false;
     }
+    if (str_contains($body, MAIL_LINK_MISSING)) {
+        // Ohne eingestellte Adresse der Website keine Mails mit Links (Schutz vor Host-Header-Fälschung)
+        $GLOBALS['mail_last_error'] = 'Adresse der Website ist nicht eingestellt (Verein verwalten)';
+        app_log('Mail NICHT gesendet an ' . $to . ': ' . $GLOBALS['mail_last_error']);
+        return false;
+    }
     $subject = str_replace('{club}', club_name(), $subject);
     $body = str_replace('{club}', club_name(), $body);
     $from = (string)setting('mail_from');

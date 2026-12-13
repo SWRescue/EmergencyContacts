@@ -18,7 +18,7 @@ if ($route === 'lang') {
         }
     }
     $back = get_str('back', 500);
-    redirect($back !== '' && str_starts_with($back, 'index.php') ? $back : url());
+    redirect(str_starts_with($back, 'index.php') ? safe_redirect_target($back, url()) : url());
 }
 
 // Vom Admin gesetztes Passwort muss zuerst geändert werden
@@ -42,6 +42,7 @@ switch ($route) {
         $form = ['name' => '', 'email' => ''];
         if (is_post()) {
             require_post();
+            $start = microtime(true);
             $form = ['name' => post_str('name', 120), 'email' => post_str('email', 190)];
             $password = (string)($_POST['password'] ?? '');
             if ($form['name'] === '') {
@@ -49,21 +50,30 @@ switch ($route) {
             }
             if (!valid_email($form['email'])) {
                 $errors['email'] = t('validation.email');
-            } elseif (find_user_by_email($form['email'])) {
-                $errors['email'] = t('auth.email_taken');
             }
             if ($p = password_problem($password)) {
                 $errors['password'] = $p;
             } elseif ($password !== ($_POST['password2'] ?? '')) {
                 $errors['password2'] = t('auth.password_mismatch');
             }
+            if (!$errors && throttle_exceeded(throttle_key('register-ip', client_ip()), REGISTER_MAX_PER_IP, 3600)) {
+                $errors['email'] = t('throttle.too_many');
+            }
             if (!$errors) {
-                $id = create_user($form['email'], $form['name'], $password, current_lang());
-                login_user(db_one('SELECT * FROM users WHERE id = ?', [$id]));
-                flash('success', t('auth.registered'));
-                $next = $_SESSION['after_login'] ?? url('dashboard');
-                unset($_SESSION['after_login']);
-                redirect($next);
+                throttle_hit(throttle_key('register-ip', client_ip()));
+                $id = register_account($form['email'], $form['name'], $password, current_lang());
+                if ($id !== null) {
+                    // Erstes Konto der Installation: sofort aktiv (Admin)
+                    login_user(db_one('SELECT * FROM users WHERE id = ?', [$id]));
+                    flash('success', t('auth.registered'));
+                    $next = safe_redirect_target($_SESSION['after_login'] ?? null, url('dashboard'));
+                    unset($_SESSION['after_login']);
+                    redirect($next);
+                }
+                // Gleiche Antwort und Antwortzeit, ob die Adresse neu ist oder nicht
+                pad_response_time($start, 2.0);
+                render('auth_check_mail', ['email' => $form['email']]);
+                break;
             }
         }
         render('auth_register', compact('errors', 'form'));
@@ -78,15 +88,26 @@ switch ($route) {
         if (is_post()) {
             require_post();
             $email = post_str('email', 190);
-            $user = attempt_login($email, (string)($_POST['password'] ?? ''));
-            if ($user) {
-                login_user($user);
-                $next = $_SESSION['after_login'] ?? url('dashboard');
-                unset($_SESSION['after_login']);
-                redirect(str_starts_with($next, '/') || str_starts_with($next, 'index.php') ? $next : url('dashboard'));
+            if ($wait = login_blocked_for($email)) {
+                // Gesperrt: Passwort gar nicht erst prüfen
+                $error = t('throttle.login', ['minutes' => (int)ceil($wait / 60)]);
+                app_log('Login gedrosselt ip=' . client_ip());
+            } elseif ($user = attempt_login($email, (string)($_POST['password'] ?? ''))) {
+                login_succeeded($email);
+                if (!is_verified($user)) {
+                    send_verification_mail($user);
+                    $error = t('auth.not_verified');
+                } else {
+                    login_user($user);
+                    $next = safe_redirect_target($_SESSION['after_login'] ?? null, url('dashboard'));
+                    unset($_SESSION['after_login']);
+                    redirect($next);
+                }
+            } else {
+                login_failed($email);
+                usleep(random_int(300000, 600000));
+                $error = t('auth.invalid');
             }
-            usleep(800000);
-            $error = t('auth.invalid');
         }
         if ($next = get_str('next', 500)) {
             if (str_starts_with($next, 'index.php')) {
@@ -109,8 +130,14 @@ switch ($route) {
             if (!valid_email($email)) {
                 $errors['email'] = t('validation.email');
             } else {
-                request_password_reset($email);
-                usleep(random_int(200000, 500000));  // Antwortzeit verrät nicht, ob ein Konto existiert
+                $start = microtime(true);
+                $ipBucket = throttle_key('forgot-ip', client_ip());
+                if (!throttle_exceeded($ipBucket, FORGOT_MAX_PER_IP, 3600)) {
+                    throttle_hit($ipBucket);
+                    request_password_reset($email);
+                }
+                // Feste Antwortzeit: verrät nicht, ob ein Konto existiert (und ob eine Mail verschickt wurde)
+                pad_response_time($start, 2.0);
                 $sent = true;
             }
         }
@@ -139,6 +166,22 @@ switch ($route) {
         }
         render('auth_reset', compact('reset', 'token', 'errors'));
         break;
+
+    case 'verify':
+        $verified = verify_email(get_str('t', 120));
+        if (!$verified) {
+            http_response_code(404);
+            render('error', ['message' => t('verify.invalid')]);
+            break;
+        }
+        if (current_user()) {
+            logout_user();
+        }
+        login_user($verified);
+        flash('success', t('verify.done'));
+        $next = safe_redirect_target($_SESSION['after_login'] ?? null, url('dashboard'));
+        unset($_SESSION['after_login']);
+        redirect($next);
 
     case 'logout':
         require_post();
@@ -300,14 +343,14 @@ switch ($route) {
         $action = post_str('action', 10);
         if ($action === 'add') {
             $member = find_user_by_email(post_str('email', 190));
-            if (!$member) {
+            if (!$member || !is_verified($member)) {
                 flash('error', t('team.user_not_found'));
             } elseif (team_role((int)$event['id'], (int)$member['id'])) {
                 flash('info', t('team.already_member'));
             } else {
                 db_exec('INSERT INTO event_team (event_id, user_id, role, added_at) VALUES (?, ?, ?, ?)', [$event['id'], $member['id'], 'member', now()]);
                 send_mail($member['email'], t_lang($member['lang'], 'mail.team.subject', ['event' => $event['title']]),
-                    t_lang($member['lang'], 'mail.team.body', ['name' => $member['name'], 'event' => $event['title'], 'by' => $user['name'], 'link' => absolute_url('event', ['id' => $event['id']])]));
+                    t_lang($member['lang'], 'mail.team.body', ['name' => $member['name'], 'event' => $event['title'], 'by' => $user['name'], 'link' => mail_url('event', ['id' => $event['id']])]));
                 flash('success', t('team.added', ['name' => $member['name']]));
             }
         } elseif ($action === 'remove') {
@@ -404,13 +447,20 @@ switch ($route) {
             if (empty($_POST['consent'])) {
                 $errors['consent'] = t('reg.consent_required');
             }
+            $regBucket = throttle_key('anon-reg-ip', client_ip());
+            if (!$errors && !$user && throttle_exceeded($regBucket, ANON_REG_MAX_PER_IP, 3600)) {
+                $errors['consent'] = t('throttle.too_many');
+            }
             if (!$errors) {
+                if (!$user) {
+                    throttle_hit($regBucket);
+                }
                 $existing = $user ? db_one('SELECT * FROM registrations WHERE event_id = ? AND user_id = ?', [$event['id'], $user['id']]) : null;
                 $reg = registration_save($event, $data, $user ? (int)$user['id'] : null, $existing);
                 if ($user && !empty($_POST['save_profile'])) {
                     save_profile((int)$user['id'], $data);
                 }
-                $link = absolute_url('mine', ['k' => $reg['edit_token']]);
+                $link = mail_url('mine', ['k' => $reg['edit_token']]);
                 send_mail($data['notify_email'], t('mail.reg.subject', ['event' => $event['title']]),
                     t('mail.reg.body', ['name' => participant_label($data), 'event' => $event['title'], 'link' => $link,
                         'until' => format_date(access_until($event))]));
@@ -593,7 +643,9 @@ switch ($route) {
             if ($new['club_name'] === '') {
                 $errors['club_name'] = t('validation.required');
             }
-            if ($new['base_url'] !== '' && !valid_base_url($new['base_url'])) {
+            if ($new['base_url'] === '') {
+                $errors['base_url'] = t('validation.required');
+            } elseif (!valid_base_url($new['base_url'])) {
                 $errors['base_url'] = t('admin.base_url_invalid');
             }
             if (!valid_hex_color($new['primary_color'])) {
@@ -654,7 +706,7 @@ switch ($route) {
                 admin_log($user, $target, 'role_changed', $target['role'] . ' → ' . $role);
                 if ($role !== 'user' && $target['role'] === 'user') {
                     send_mail($target['email'], t_lang($target['lang'], 'mail.organizer.subject', ['club' => club_name()]),
-                        t_lang($target['lang'], 'mail.organizer.body', ['name' => $target['name'], 'club' => club_name(), 'link' => absolute_url('event/new')]));
+                        t_lang($target['lang'], 'mail.organizer.body', ['name' => $target['name'], 'club' => club_name(), 'link' => mail_url('event/new')]));
                 }
                 flash('success', t('admin.role_changed', ['name' => $target['name'], 'role' => t('role.' . $role)]));
             }
@@ -662,8 +714,8 @@ switch ($route) {
         }
         $q = get_str('q', 100);
         $users = $q === ''
-            ? db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u ORDER BY CASE u.role WHEN \'admin\' THEN 0 WHEN \'organizer\' THEN 1 ELSE 2 END, u.name')
-            : db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u WHERE u.name LIKE ? OR u.email LIKE ? ORDER BY u.name', ['%' . $q . '%', '%' . $q . '%']);
+            ? db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, u.email_verified_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u ORDER BY CASE u.role WHEN \'admin\' THEN 0 WHEN \'organizer\' THEN 1 ELSE 2 END, u.name')
+            : db_all('SELECT u.id, u.name, u.email, u.role, u.created_at, u.email_verified_at, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id) AS events, (SELECT COUNT(*) FROM events e WHERE e.owner_id = u.id AND e.purged_at IS NULL) AS open_events FROM users u WHERE u.name LIKE ? OR u.email LIKE ? ORDER BY u.name', ['%' . $q . '%', '%' . $q . '%']);
         render('admin_users', compact('users', 'q', 'user'));
         break;
 
@@ -694,7 +746,7 @@ switch ($route) {
                     $mailed = false;
                     if (!empty($_POST['send_mail'])) {
                         $mailed = send_mail($target['email'], t_lang($target['lang'], 'mail.password_reset.subject'),
-                            t_lang($target['lang'], 'mail.password_reset.body', ['name' => $target['name'], 'password' => $new, 'link' => absolute_url('login')]));
+                            t_lang($target['lang'], 'mail.password_reset.body', ['name' => $target['name'], 'password' => $new, 'link' => mail_url('login')]));
                     }
                     admin_log($user, $target, 'password_reset', $mailed ? 'mail' : '');
                     // Passwort nur in dieser Antwort anzeigen (nicht in URL, Session oder Protokoll)
@@ -750,8 +802,8 @@ switch ($route) {
         if (mail_transport() !== 'file') {
             not_found();
         }
-        $viewer = require_login();
-        if (config('env') !== 'dev' && !is_admin($viewer)) {
+        // Nur Admins: der Postausgang enthält Reset-Links und gesetzte Passwörter anderer Konten
+        if (!is_admin(require_login())) {
             not_found();
         }
         $mails = [];

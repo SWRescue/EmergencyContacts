@@ -33,12 +33,106 @@ function require_login(): array
 const ROLES = ['user', 'organizer', 'admin'];
 
 /** Das erste Konto einer Installation wird automatisch Admin. */
-function create_user(string $email, string $name, string $password, string $lang): int
+function create_user(string $email, string $name, string $password, string $lang, bool $verified = true): int
 {
     $role = db_one("SELECT 1 FROM users WHERE role = 'admin'") ? 'user' : 'admin';
     return db_insert(
-        'INSERT INTO users (email, name, password_hash, lang, role, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-        [mb_strtolower($email), $name, password_hash($password, PASSWORD_DEFAULT), $lang, $role, now()]
+        'INSERT INTO users (email, name, password_hash, lang, role, created_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [mb_strtolower($email), $name, password_hash($password, PASSWORD_DEFAULT), $lang, $role, now(), $verified ? now() : null]
+    );
+}
+
+const VERIFY_TTL_HOURS = 48;
+const UNVERIFIED_KEEP_DAYS = 7;
+
+function is_verified(array $user): bool
+{
+    return !empty($user['email_verified_at']);
+}
+
+/**
+ * Registrierung mit Bestätigung der E-Mail-Adresse. Die Antwort an den Browser ist immer dieselbe,
+ * damit nicht erkennbar ist, ob zur Adresse schon ein Konto besteht:
+ *  - neue Adresse: Konto (unbestätigt) anlegen, Bestätigungslink schicken
+ *  - Konto besteht, unbestätigt: Angaben ersetzen, neuen Bestätigungslink schicken
+ *  - Konto besteht, bestätigt: nur Hinweismail an die Adresse
+ * Ausnahme: Das erste Konto einer Installation wird sofort aktiv (Admin), weil der
+ * Mailversand dann noch nicht eingerichtet ist. Gibt dessen ID zurück, sonst null.
+ */
+function register_account(string $email, string $name, string $password, string $lang): ?int
+{
+    $existing = find_user_by_email($email);
+    if (!$existing && !db_one("SELECT 1 FROM users WHERE role = 'admin'")) {
+        return create_user($email, $name, $password, $lang, true);
+    }
+    $hash = password_hash($password, PASSWORD_DEFAULT);   // in allen Fällen: gleiche Rechenzeit
+    if ($existing && is_verified($existing)) {
+        send_account_mail($existing['email'], function () use ($existing) {
+            $vars = ['name' => $existing['name'], 'link' => mail_url('forgot'), 'login' => mail_url('login')];
+            return send_mail($existing['email'], t_lang($existing['lang'], 'mail.register_exists.subject', $vars), t_lang($existing['lang'], 'mail.register_exists.body', $vars));
+        });
+        app_log("Registrierung: Adresse bereits bestätigt user={$existing['id']}");
+        return null;
+    }
+    if ($existing) {
+        db_exec('UPDATE users SET name = ?, password_hash = ?, lang = ? WHERE id = ?', [$name, $hash, $lang, $existing['id']]);
+        $id = (int)$existing['id'];
+    } else {
+        $id = db_insert(
+            "INSERT INTO users (email, name, password_hash, lang, role, created_at) VALUES (?, ?, ?, ?, 'user', ?)",
+            [mb_strtolower($email), $name, $hash, $lang, now()]
+        );
+    }
+    send_verification_mail(db_one('SELECT * FROM users WHERE id = ?', [$id]));
+    return null;
+}
+
+/** Bestätigungs- und Hinweismails höchstens 3 pro Stunde und Adresse (gegen Mail-Bombing). */
+function send_account_mail(string $email, callable $send): bool
+{
+    $bucket = throttle_key('account-mail', $email);
+    if (throttle_exceeded($bucket, ACCOUNT_MAIL_MAX, 3600)) {
+        app_log('Konto-Mail: Limit erreicht');
+        return false;
+    }
+    throttle_hit($bucket);
+    return (bool)$send();
+}
+
+function send_verification_mail(array $user): bool
+{
+    return send_account_mail($user['email'], function () use ($user) {
+        $token = random_token(32);
+        db_exec('UPDATE users SET verify_token_hash = ?, verify_expires_at = ? WHERE id = ?',
+            [hash('sha256', $token), date('Y-m-d H:i:s', time() + VERIFY_TTL_HOURS * 3600), $user['id']]);
+        $vars = ['name' => $user['name'], 'link' => mail_url('verify', ['t' => $token]), 'hours' => VERIFY_TTL_HOURS];
+        return send_mail($user['email'], t_lang($user['lang'], 'mail.verify.subject', $vars), t_lang($user['lang'], 'mail.verify.body', $vars));
+    });
+}
+
+/** Bestätigungslink einlösen; gibt das nun aktive Konto zurück oder null. */
+function verify_email(string $token): ?array
+{
+    if (!preg_match('/^[A-Za-z0-9_-]{20,100}$/', $token)) {
+        return null;
+    }
+    $u = db_one('SELECT * FROM users WHERE verify_token_hash = ? AND verify_expires_at >= ? AND email_verified_at IS NULL', [hash('sha256', $token), now()]);
+    if (!$u) {
+        return null;
+    }
+    db_exec('UPDATE users SET email_verified_at = ?, verify_token_hash = NULL, verify_expires_at = NULL WHERE id = ?', [now(), $u['id']]);
+    app_log("E-Mail bestätigt user={$u['id']}");
+    return db_one('SELECT * FROM users WHERE id = ?', [$u['id']]);
+}
+
+/** Nie bestätigte Konten ohne Daten nach einigen Tagen entfernen. */
+function delete_stale_unverified_users(): int
+{
+    return db_exec(
+        "DELETE FROM users WHERE email_verified_at IS NULL AND role = 'user' AND created_at < ?
+           AND id NOT IN (SELECT owner_id FROM events)
+           AND id NOT IN (SELECT user_id FROM registrations WHERE user_id IS NOT NULL)",
+        [date('Y-m-d H:i:s', time() - UNVERIFIED_KEEP_DAYS * 86400)]
     );
 }
 
@@ -132,6 +226,29 @@ function login_user(array $user): void
     $_SESSION['user_id'] = (int)$user['id'];
     $_SESSION['sv'] = (int)($user['session_version'] ?? 0);
     $_SESSION['lang'] = $user['lang'];
+    $_SESSION['login_at'] = time();
+    $_SESSION['last_seen'] = time();
+}
+
+const SESSION_IDLE_SECONDS = 7200;     // abmelden nach 2 Stunden ohne Aktivität
+const SESSION_MAX_SECONDS = 43200;     // spätestens nach 12 Stunden
+
+/** Abgelaufene Anmeldung beenden; gibt true zurück, wenn abgemeldet wurde. */
+function enforce_session_timeouts(?int $now = null): bool
+{
+    if (empty($_SESSION['user_id'])) {
+        return false;
+    }
+    $now ??= time();
+    $last = (int)($_SESSION['last_seen'] ?? $now);
+    $start = (int)($_SESSION['login_at'] ?? $now);
+    if ($now - $last > SESSION_IDLE_SECONDS || $now - $start > SESSION_MAX_SECONDS) {
+        logout_user();
+        return true;
+    }
+    $_SESSION['last_seen'] = $now;
+    $_SESSION['login_at'] = $start;
+    return false;
 }
 
 /**
@@ -173,7 +290,7 @@ function request_password_reset(string $email): void
         'INSERT INTO password_resets (user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)',
         [$u['id'], hash('sha256', $token), now(), date('Y-m-d H:i:s', time() + RESET_TTL_MINUTES * 60)]
     );
-    $vars = ['name' => $u['name'], 'link' => absolute_url('reset', ['t' => $token]), 'minutes' => RESET_TTL_MINUTES];
+    $vars = ['name' => $u['name'], 'link' => mail_url('reset', ['t' => $token]), 'minutes' => RESET_TTL_MINUTES];
     send_mail($u['email'], t_lang($u['lang'], 'mail.reset.subject', $vars), t_lang($u['lang'], 'mail.reset.body', $vars));
     app_log("Passwort vergessen: Link gesendet user={$u['id']}");
 }
@@ -195,8 +312,10 @@ function find_password_reset(string $token): ?array
 function complete_password_reset(array $reset, string $password): void
 {
     set_user_password((int)$reset['user_id'], $password, false);
+    // Wer den Link aus der Mail öffnen konnte, besitzt die Adresse
+    db_exec('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), verify_token_hash = NULL WHERE id = ?', [now(), $reset['user_id']]);
     db_exec('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', [now(), $reset['user_id']]);
-    $vars = ['name' => $reset['name'], 'time' => format_datetime(now()), 'link' => absolute_url('forgot')];
+    $vars = ['name' => $reset['name'], 'time' => format_datetime(now()), 'link' => mail_url('forgot')];
     send_mail($reset['email'], t_lang($reset['lang'], 'mail.password_changed.subject', $vars), t_lang($reset['lang'], 'mail.password_changed.body', $vars));
     app_log("Passwort vergessen: neues Passwort gesetzt user={$reset['user_id']}");
 }
@@ -216,7 +335,9 @@ function logout_user(): void
 {
     $lang = $_SESSION['lang'] ?? null;
     $_SESSION = [];
-    session_regenerate_id(true);
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_regenerate_id(true);
+    }
     if ($lang) {
         $_SESSION['lang'] = $lang;
     }

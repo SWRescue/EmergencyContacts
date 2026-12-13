@@ -92,7 +92,8 @@
       <?= field('contact_email', t('admin.contact_email'), $s['contact_email'], $errors, ['type' => 'email', 'hint' => t('admin.contact_email_hint')]) ?>
       <?= field('website', t('admin.website'), $s['website'], $errors, ['type' => 'url', 'placeholder' => 'https://']) ?>
     </div>
-    <?= field('base_url', t('admin.base_url'), $s['base_url'], $errors, ['type' => 'url', 'placeholder' => preg_replace('#/index\.php$#', '', absolute_url()), 'hint' => t('admin.base_url_hint')]) ?>
+    <div id="base_url"></div>
+    <?= field('base_url', t('admin.base_url'), $s['base_url'] !== '' || $errors ? $s['base_url'] : detected_base_url(), $errors, ['type' => 'url', 'required' => true, 'placeholder' => detected_base_url(), 'hint' => t('admin.base_url_hint')]) ?>
     <p class="hint"><?= h(t('admin.config_file_hint')) ?></p>
   </section>
 

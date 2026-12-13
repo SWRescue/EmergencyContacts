@@ -135,7 +135,7 @@ function emergency_access(array $event, array $reg, array $user, string $reason)
         'accessor' => $user['name'],
         'time' => format_datetime(now()),
         'reason' => $reason,
-        'link' => absolute_url('mine', ['k' => $reg['edit_token']]),
+        'link' => mail_url('mine', ['k' => $reg['edit_token']]),
     ];
     $sent = send_mail(
         $data['notify_email'],
@@ -169,6 +169,8 @@ function run_retention(?string $today = null): array
     if ($closed > 0) {
         app_log("Aufbewahrung: $closed Event(s) abgeschlossen, $deleted anonyme Anmeldung(en) gelöscht");
     }
+    throttle_cleanup();
+    delete_stale_unverified_users();
     meta_set('retention_last_run', now());
     return ['events' => $closed, 'deleted' => $deleted];
 }

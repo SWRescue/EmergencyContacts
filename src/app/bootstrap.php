@@ -31,6 +31,9 @@ $GLOBALS['config'] = array_replace_recursive($defaults, is_array($local) ? $loca
 if (getenv('EC_DATA_DIR')) {
     $GLOBALS['config']['data_dir'] = getenv('EC_DATA_DIR');   // z. B. für Tests
 }
+if (getenv('EC_SECRET_KEY')) {
+    $GLOBALS['config']['secret_key'] = getenv('EC_SECRET_KEY');   // Schlüssel ausserhalb von data/ halten
+}
 
 function config(string $key, mixed $default = null): mixed
 {
@@ -76,6 +79,7 @@ if (!is_file($dataDir . '/.htaccess')) {
 
 require APP_DIR . '/helpers.php';
 require APP_DIR . '/db.php';
+require APP_DIR . '/throttle.php';
 require APP_DIR . '/crypto.php';
 require APP_DIR . '/i18n.php';
 require APP_DIR . '/settings.php';
@@ -88,12 +92,19 @@ require APP_DIR . '/admin.php';
 require APP_DIR . '/legal_templates.php';
 
 if (PHP_SAPI !== 'cli') {
+    // Produktiv nur über HTTPS: Weiterleitung, HSTS und Cookies nur mit Secure-Flag
+    if (config('env') === 'prod') {
+        if (!is_https()) {
+            redirect_to_https();
+        }
+        header('Strict-Transport-Security: max-age=31536000');
+    }
     session_save_path($dataDir . '/sessions');
     session_name('ecsid');
     session_set_cookie_params([
         'lifetime' => 0,
         'path'     => '/',
-        'secure'   => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        'secure'   => is_https() || config('env') === 'prod',
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -110,3 +121,7 @@ if (PHP_SAPI !== 'cli') {
 
 db_migrate();
 i18n_init();
+
+if (PHP_SAPI !== 'cli' && enforce_session_timeouts()) {
+    flash('info', t('auth.session_expired'));
+}

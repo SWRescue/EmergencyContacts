@@ -62,7 +62,7 @@ function notify_data_extract(array $admin, array $target): int
         'name' => $target['name'],
         'admin' => $admin['name'],
         'time' => format_datetime(now()),
-        'link' => absolute_url('dashboard'),
+        'link' => mail_url('dashboard'),
     ];
     $sent = 0;
     foreach (extract_notify_addresses($x) as $to) {

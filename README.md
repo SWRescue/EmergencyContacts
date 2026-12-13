@@ -10,7 +10,14 @@ Webanwendung, mit der Teilnehmende eines Events bzw. Vereinsmitglieder bei der A
 - **Notfallzugriff**: Einzelperson oder Notfallliste aller Teilnehmenden, mit Pflicht-Begründung und Bestätigung. Jeder Zugriff wird protokolliert (für Team und Teilnehmende sichtbar) und an die von der Person angegebene Benachrichtigungsadresse gemeldet.
 - **Aufbewahrung**: Nach Ablauf der Zugriffsfrist erlischt der Team-Zugriff; anonyme Anmeldungen (inkl. Protokolleinträge) werden gelöscht. Anmeldungen mit Konto bleiben im Konto. Die Bereinigung läuft stündlich bei Aufrufen und kann zusätzlich per `php cli/cleanup.php` geplant werden.
 - **Passwort vergessen**: Auf der Anmeldeseite fordern Benutzer einen einmaligen Link per E-Mail an (60 Minuten gültig, höchstens 3 pro Stunde, gespeichert nur als Hash). Die Antwort verrät nicht, ob ein Konto existiert. Nach dem Ändern werden alle Sitzungen abgemeldet, und die Person erhält eine Bestätigung.
-- **Sicherheit**: Personendaten AES-256-GCM-verschlüsselt in der DB, Passwörter mit `password_hash`, CSRF-Schutz, restriktive CSP, `data/` und `app/` über `web.config`/`.htaccess` gesperrt.
+- **Registrierung mit Bestätigung**: Neue Konten werden erst über einen Link per E-Mail aktiv (48 Stunden gültig). Die Antwort ist immer dieselbe, auch wenn zur Adresse schon ein Konto besteht; diese Person erhält stattdessen einen Hinweis per E-Mail. Nie bestätigte Konten werden nach 7 Tagen gelöscht. Nur das erste Konto einer Installation (Admin) ist sofort aktiv.
+- **Sicherheit**: Personendaten AES-256-GCM-verschlüsselt in der DB, Passwörter mit `password_hash`, CSRF-Schutz, restriktive CSP, `data/` und `app/` über `web.config`/`.htaccess` gesperrt. Dazu:
+  - Login-Drosselung: nach 10 Fehlversuchen pro Konto bzw. 30 pro IP-Adresse innert 15 Minuten wird das Passwort 15 Minuten lang nicht mehr geprüft.
+  - Drosselung pro IP-Adresse und Stunde: 10 anonyme Anmeldungen, 10 Registrierungen, 20 Anfragen „Passwort vergessen“; Bestätigungs- und Hinweismails höchstens 3 pro Stunde und Adresse.
+  - „Passwort vergessen“ und Registrierung antworten mit fester Dauer (ca. 2 Sekunden), damit die Antwortzeit nicht verrät, ob ein Konto existiert.
+  - Links in E-Mails verwenden nur die eingestellte **Adresse der Website**, nie den Host der Anfrage (Schutz vor gefälschten Host-Headern). Ist keine eingestellt, werden keine E-Mails mit Links verschickt, und Admins sehen einen Hinweis.
+  - Abmeldung nach 2 Stunden ohne Aktivität, spätestens nach 12 Stunden.
+  - Bei `env = prod`: Weiterleitung auf HTTPS, HSTS-Header und Cookies nur über HTTPS.
 
 ## Für den Verein personalisieren
 
@@ -89,6 +96,14 @@ powershell -ExecutionPolicy Bypass -File deploy.ps1
 
 Standardziel ist `C:\inetpub\emergencycontactsdev` (DEV, erreichbar unter http://localhost:8081). Das Skript spiegelt `src/`, lässt `data/` und `config.php` auf dem Ziel unverändert, legt beim ersten Mal `config.php` an und gibt `IIS_IUSRS`/`IUSR` Schreibrechte auf `data/`.
 
-Auf DEV werden E-Mails nicht versendet, sondern unter `data/mail` abgelegt und im **DEV-Postausgang** (`index.php?r=dev/mail`, nach Login) angezeigt. Für echten Versand unter **Verein verwalten → E-Mail-Versand** den SMTP-Server eintragen und mit der Testmail prüfen.
+`deploy.ps1` legt eine neue `config.php` mit `env = prod` an (HTTPS-Pflicht). Für eine neue Testinstallation ohne HTTPS `-Env dev` angeben; eine bestehende `config.php` wird nie geändert.
 
-**Wichtig:** `data/secret.key` verschlüsselt alle Personendaten – ohne diese Datei sind die Daten nicht lesbar. Für Produktion den Schlüssel als `secret_key` in `config.php` setzen und sicher sichern.
+Bei der Versandart „ablegen“ werden E-Mails nicht versendet, sondern unter `data/mail` abgelegt und im **Postausgang** (`index.php?r=dev/mail`) angezeigt – nur für Admins, weil er Passwort-Links anderer Konten enthält. Für echten Versand unter **Verein verwalten → E-Mail-Versand** den SMTP-Server eintragen und mit der Testmail prüfen.
+
+**Wichtig:** `data/secret.key` verschlüsselt alle Personendaten – ohne diese Datei sind die Daten nicht lesbar. Liegt der Schlüssel neben der Datenbank in `data/`, enthält jedes Backup von `data/` alles zum Entschlüsseln. Für Produktion den Schlüssel deshalb aus `data/` herausnehmen und separat sichern – Admins sehen sonst bei `env = prod` eine Warnung:
+
+1. Inhalt von `data/secret.key` als `'secret_key' => '…'` in `config.php` eintragen, **oder** als Umgebungsvariable `EC_SECRET_KEY` setzen (z. B. im IIS-Manager unter FastCGI-Einstellungen → Umgebungsvariablen).
+2. Prüfen, dass die App die Daten weiterhin lesen kann, dann `data/secret.key` löschen.
+3. Den Schlüssel getrennt von den Datenbank-Backups aufbewahren (z. B. im Passwort-Manager des Vorstands).
+
+Nach der Installation unter **Verein verwalten** die **Adresse der Website** speichern (vorausgefüllt) – ohne sie gehen keine E-Mails mit Links hinaus.
